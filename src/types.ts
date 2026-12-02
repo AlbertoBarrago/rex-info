@@ -113,6 +113,54 @@ export type PrError =
   | { kind: 'not-github' }
   | { kind: 'other'; message: string };
 
+/** The coding agents recognized by their executable name. Best effort: one run through `node` is not seen. */
+export type AgentName = 'claude' | 'codex' | 'opencode';
+
+/** A TCP socket in LISTEN state, as lsof names it: `127.0.0.1`, `::1`, `*` (any address). */
+export interface Endpoint {
+  address: string;
+  port: number;
+}
+
+/**
+ * What tells one process instance from a later one that reuses its pid:
+ * `stop` acts only when both still match.
+ */
+export interface ProcessIdentity {
+  pid: number;
+  /** Start time, milliseconds since the epoch (from `ps -o lstart`, so whole seconds). */
+  startedAt: number;
+}
+
+/** A process of this user whose working directory is inside one of the repository's worktrees. */
+export interface RunningProcess extends ProcessIdentity {
+  /** `agent` when its executable is a known agent (even if it also listens), else `server`. */
+  kind: 'agent' | 'server';
+  /** Set when kind is `agent`. */
+  agent?: AgentName;
+  /** Executable name (basename of `ps -o comm`). */
+  command: string;
+  /** Physical working directory. */
+  cwd: string;
+  /** The worktree it belongs to: the deepest one containing `cwd`, as `Worktree.path` spells it. */
+  worktree: string;
+  /** Listening TCP sockets, deduplicated; empty for an agent that does not listen. */
+  endpoints: Endpoint[];
+}
+
+export interface Processes {
+  /** Agents first, then servers; each group by worktree, then pid. */
+  list: RunningProcess[];
+  /**
+   * True when some candidate's working directory could not be read
+   * (permissions, or it exited between the calls): the list may miss processes.
+   */
+  partial: boolean;
+}
+
+/** Why the processes section is empty. */
+export type ProcessesError = { kind: 'lsof-missing' } | { kind: 'ps-missing' } | { kind: 'other'; message: string };
+
 export interface ProjectInfo {
   schemaVersion: typeof SCHEMA_VERSION;
   /** The directory the snapshot was asked for. */
@@ -124,4 +172,6 @@ export interface ProjectInfo {
   commits: Section<Commits>;
   worktrees: Section<Worktree[]>;
   pr: Section<PullRequest, PrError>;
+  /** Agents and servers running in the worktrees. Additive: schema version 1 still holds. */
+  processes: Section<Processes, ProcessesError>;
 }

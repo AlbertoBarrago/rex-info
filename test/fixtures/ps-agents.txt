@@ -1,0 +1,10 @@
+    1     0     0 Mon Nov 30 08:22:46 2026     /sbin/launchd
+  100     1  1000 Wed Dec  2 09:00:00 2026     /bin/zsh
+  200   100  1000 Wed Dec  2 10:00:00 2026     claude
+  201   200  1000 Wed Dec  2 10:00:01 2026     claude
+  300   100  1000 Wed Dec  2 11:30:00 2026     /opt/tools/bin/codex
+  400   100  1000 Wed Dec  2 12:00:00 2026     /usr/local/bin/node
+  500   100  1000 Wed Dec  2 12:05:00 2026     /Applications/Dev Server.app/Contents/MacOS/Dev Server
+  600     1  1001 Wed Dec  2 08:00:00 2026     claude
+  700   100  1000 Wed Dec  2 13:00:00 2026     opencode
+  800   100  1000 Wed Dec  2 13:10:00 2026     /usr/local/bin/python3

@@ -2,7 +2,7 @@
 
 **Project info for the repo you're working in, one key away.**
 
-A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with a key. It sits beside the focused pane and shows that pane's repository: the git status with per-file line counts, the branch's commits since its base, its pull request with check results, and the repository's worktrees. It follows the repository live, and `enter` on a changed file opens it in Neovim.
+A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with a key. It sits beside the focused pane and shows that pane's repository: the git status with per-file line counts, the branch's commits since its base, its pull request with check results, the repository's worktrees, and the coding agents and dev servers running in them. It follows the repository live, and `enter` on a changed file opens it in Neovim.
 
 ```text
  rex-info                      12:25:00
@@ -22,14 +22,14 @@ A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with 
  OPEN ✔5 ✖1 ●2
    ✖ test (macos-latest)
 
- WORKTREES 2
- ● rex-info feat/v1-panel
+ WORKTREES 2 · 1 agent · 1 server
+ ● rex-info feat/v1-panel        ◆1 ■1
    hotfix fix/crash               locked
 
- j/k enter open r refresh q quit
+ j/k enter open r refresh p q quit
 ```
 
-It runs locally and never changes your repository: every git command is a read (`status`, `diff --numstat`, `log`, `worktree list`), and the only network call is `gh pr view`. Its only runtime dependencies are Ink and React.
+It runs locally and never changes your repository: every git command is a read (`status`, `diff --numstat`, `log`, `worktree list`), the processes come from `ps` and `lsof`, which only read, and the only network call is `gh pr view`. Its only runtime dependencies are Ink and React.
 
 ## Install
 
@@ -104,7 +104,8 @@ rex-info --help | --version
 | --- | --- |
 | `j` / `k`, `↓` / `↑` | move through the changed files |
 | `enter` | open the selected file: through rex-nvim in the Neovim of your Rex session, else with `$VISUAL`/`$EDITOR` in the panel's own terminal (the panel comes back when the editor exits) |
-| `r` | refresh everything, the PR included |
+| `r` | refresh everything, the PR and the processes included |
+| `p` | show or hide the processes under each worktree |
 | `q` | quit (the block closes) |
 
 `REX_INFO_REX_NVIM` names the rex-nvim binary; set it to an empty value to never use rex-nvim.
@@ -115,13 +116,14 @@ rex-info --help | --version
 - **Changes**: every changed file from `git status`, with its kind (`M` modified, `A` added, `D` deleted, `R` renamed, `C` copied, `T` type change, `U` conflict, `?` untracked; `*` after the letter means it has both staged and unstaged changes) and its lines added and removed against `HEAD`, staged and unstaged together. Untracked files show `new` without counts, binary files `bin`. If the counts cannot be read, the files are still listed under a `no line counts` warning. An untracked directory is one entry, as in `git status`.
 - **Commits**: the commits on this branch that its base lacks (`base..HEAD`). The base is what `origin/HEAD` points at, else the first of `origin/main`, `origin/master`, `main`, `master` that exists. On the base branch itself, or with no base, the last 10 commits instead.
 - **PR**: the pull request of the branch (`gh pr view`): number, title, state, and its checks counted as passed (`✔`, success, neutral, skipped), failed (`✖`, with the names of the failing ones) and pending (`●`). When there is none, the section says why: gh not installed, gh not logged in, no PR for the branch, no GitHub remote, or gh's own error.
-- **Worktrees**: every worktree of the repository, the current one marked `●`, with `locked` and `prunable` flags.
+- **Worktrees**: every worktree of the repository, the current one marked `●`, with `locked` and `prunable` flags. The heading counts the coding agents (`claude`, `codex`, `opencode`) and servers (processes listening on TCP) of yours whose working directory is inside a worktree, for example `WORKTREES 3 · 2 agents · 1 server`, and each worktree row ends with its own counts: `◆` agents, `■` servers (`◆2 ■1`). With `p`, each process gets a row under its worktree: `◆ claude  pid 1234  2h` (how long it has been running) or `■ node  :3000 :3001  pid 1235` (its ports: `:3000` when it listens on every address or on localhost, `192.168.1.5:3000` when only on that address). At most 6 such rows, the last one `+N more` when they do not fit. If `lsof` or `ps` is missing or the read fails, the detail view says so in one dim line (the heading does with `p` off), and `(some processes not readable)` means the list may miss some. The key bar shortens its labels in a narrow pane (`p procs`, then keys only).
+- **Processes**: your coding agents (`claude`, `codex`, `opencode`) and your processes listening on a TCP port, whose working directory is inside one of the worktrees, grouped by worktree: agents with pid and age, servers with their addresses (`*:3000`, `127.0.0.1:5173`, `[::1]:8080`) and pid. Read with `ps` and `lsof` (on macOS lsof lives in `/usr/sbin`, which is also tried when it is not on `PATH`). Agents are recognized by executable name only, so one started as `node .../cli.js` is not seen. A process whose directory could not be read is left out and the section says the list may be partial.
 
 Each section fails on its own: a broken gh or worktree list shows its error in place and leaves the others alone.
 
 ### Refresh
 
-The panel watches the repository's git directories (HEAD, the index, refs; for a linked worktree both its own git dir and the shared one) and refreshes 300 ms after git stops writing. It also polls every 5 seconds, because editing a file in the working tree changes nothing under `.git`. The PR is fetched once a minute, on `r`, and whenever the branch changes.
+The panel watches the repository's git directories (HEAD, the index, refs; for a linked worktree both its own git dir and the shared one) and refreshes 300 ms after git stops writing. It also polls every 5 seconds, because editing a file in the working tree changes nothing under `.git`. The PR is fetched once a minute, on `r`, and whenever the branch changes. Processes are read every 10 seconds, on `r`, and whenever a worktree is added or removed.
 
 ### Scripts and agents
 
@@ -139,11 +141,14 @@ The panel watches the repository's git directories (HEAD, the index, refs; for a
   "commits": { "ok": true, "data": { "mode": "range", "base": "origin/main", "truncated": false,
     "commits": [ { "sha": "1a2b…", "shortSha": "1a2b3c4", "subject": "feat: x", "time": 1764670000 } ] } },
   "worktrees": { "ok": true, "data": [ { "path": "/Users/me/app", "branch": "feat/x", "head": "1a2b…", "bare": false, "detached": false, "current": true } ] },
-  "pr": { "ok": false, "error": { "kind": "no-pr", "branch": "feat/x" } }
+  "pr": { "ok": false, "error": { "kind": "no-pr", "branch": "feat/x" } },
+  "processes": { "ok": true, "data": { "partial": false, "list": [
+    { "pid": 4242, "startedAt": 1764670000000, "kind": "agent", "agent": "claude", "command": "claude", "cwd": "/Users/me/app", "worktree": "/Users/me/app", "endpoints": [] },
+    { "pid": 4343, "startedAt": 1764671000000, "kind": "server", "command": "node", "cwd": "/Users/me/app/web", "worktree": "/Users/me/app", "endpoints": [ { "address": "*", "port": 3000 } ] } ] } }
 }
 ```
 
-`upstream.ahead` and `upstream.behind` are `null` when unknown, and `status.data.countsError` explains missing line counts. `pr.error.kind` is `gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github` or `other` (with `message`).
+`upstream.ahead` and `upstream.behind` are `null` when unknown, and `status.data.countsError` explains missing line counts. `pr.error.kind` is `gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github` or `other` (with `message`). `processes.error.kind` is `lsof-missing`, `ps-missing` or `other` (with `message`); `processes.data.partial` is true when some working directory could not be read. `worktree` is spelled as in the worktrees section, `cwd` is the physical path.
 
 ### Agent skill
 
@@ -155,7 +160,7 @@ rex-info skill install
 
 ## Doctor
 
-`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), the rex CLI, whether the Rex action is installed and recent enough for `show`/`hide`, whether the agent skill is installed and up to date, and rex-nvim or the `$EDITOR` fallback. Only a missing git or an old Node make it exit 1.
+`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), whether an executable lsof and `ps` are found (else the processes section stays empty), the rex CLI, whether the Rex action is installed and recent enough for `show`/`hide`, whether the agent skill is installed and up to date, and rex-nvim or the `$EDITOR` fallback. Only a missing git or an old Node make it exit 1.
 
 ## Security
 

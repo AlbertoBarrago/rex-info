@@ -6,8 +6,22 @@ import { renderToString } from 'ink';
 import { createElement } from 'react';
 import { findRepo } from '../src/git.js';
 import type { GitInfo } from '../src/snapshot.js';
-import type { ChangedFile, PrError, PullRequest, Section } from '../src/types.js';
-import { budget, FIXED_ROWS, moveSelection, resolveSelection, viewportStart } from '../src/ui/model.js';
+import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../src/types.js';
+import {
+  budget,
+  endpointLabel,
+  endpointsLabel,
+  FIXED_ROWS,
+  keyBar,
+  keyBarText,
+  layoutProcesses,
+  MAX_PROCESS_ROWS,
+  moveSelection,
+  processDemand,
+  processSummary,
+  resolveSelection,
+  viewportStart,
+} from '../src/ui/model.js';
 import { Panel, type PanelProps } from '../src/ui/Panel.js';
 import { osc7 } from '../src/ui/run.js';
 import { watchRepo } from '../src/ui/watch.js';
@@ -209,5 +223,186 @@ describe('panel plumbing', () => {
     });
     assert.equal(r.status, 64);
     assert.match(r.stderr, /needs a terminal/);
+  });
+});
+
+function proc(over: Partial<RunningProcess> & Pick<RunningProcess, 'pid'>): RunningProcess {
+  return { kind: 'agent', agent: 'claude', command: 'claude', cwd: '/work/app', worktree: '/work/app', startedAt: NOW - 2 * 3600_000, endpoints: [], ...over };
+}
+
+const server = (pid: number, worktree = '/work/app', ports = [3000]): RunningProcess =>
+  proc({ pid, kind: 'server', agent: undefined, command: 'node', worktree, endpoints: ports.map((port) => ({ address: '*', port })) });
+
+const PROCS: Section<Processes, ProcessesError> = {
+  ok: true,
+  data: {
+    partial: false,
+    list: [
+      proc({ pid: 1234 }),
+      proc({ pid: 1240, agent: 'codex', command: 'codex', worktree: '/work/app-wt/hotfix', startedAt: NOW - 5 * 60_000 }),
+      proc({ pid: 1235, kind: 'server', agent: undefined, command: 'node', endpoints: [{ address: '*', port: 3000 }, { address: '::1', port: 3001 }] }),
+    ],
+  },
+};
+
+const plain = (out: string): string[] => out.split('\n');
+
+describe('panel processes', () => {
+  it('summarizes agents and servers in the heading and counts them per worktree', () => {
+    const out = render({ processes: PROCS, width: 60 });
+    assert.match(out, /WORKTREES 2 · 2 agents · 1 server/);
+    assert.match(out, /● app feat\/panel\s+◆1 ■1/);
+    assert.match(out, /hotfix fix\/crash\s+locked ◆1/);
+    // Detail rows only with `p`.
+    assert.doesNotMatch(out, /pid 1234/);
+  });
+
+  it('leaves the heading and rows as before when nothing runs or the first read is pending', () => {
+    for (const processes of [undefined, { ok: true as const, data: { list: [], partial: false } }]) {
+      const out = render({ processes, width: 60 });
+      assert.match(out, /WORKTREES 2\n/);
+      assert.doesNotMatch(out, /[◆■]/);
+    }
+    // Pending with the detail view on: no note, no rows.
+    assert.equal(render({ processes: undefined, showProcesses: true }), render({ processes: undefined }));
+  });
+
+  it('lists the processes under their worktree with p', () => {
+    const out = render({ processes: PROCS, showProcesses: true, width: 60 });
+    const lines = plain(out);
+    const app = lines.findIndex((l) => /● app feat\/panel/.test(l));
+    assert.match(lines[app + 1]!, /^ {5}◆ claude {2}pid 1234 {2}2h$/);
+    assert.match(lines[app + 2]!, /^ {5}■ node {2}:3000 :3001 {2}pid 1235$/);
+    assert.match(lines[app + 3]!, /hotfix fix\/crash/);
+    assert.match(lines[app + 4]!, /^ {5}◆ codex {2}pid 1240 {2}5m$/);
+  });
+
+  it('truncates process rows to the pane', () => {
+    const long = { ok: true as const, data: { partial: false, list: [server(9, '/work/app', [3000, 3001, 3002, 3003, 3004, 3005, 3006, 3007])] } };
+    const out = render({ processes: long, showProcesses: true, width: 30 });
+    for (const line of plain(out)) assert.ok([...line].length <= 30, `too wide: ${line}`);
+    assert.match(out, /■ node {2}:3000/);
+  });
+
+  it('caps the process rows in a small pane and keeps three file rows', () => {
+    const base = info();
+    assert.ok(base.status.ok);
+    const many = info({ status: { ok: true, data: { ...base.status.data, files: Array.from({ length: 20 }, (_, i) => ({ ...files[0]!, path: `f${i}.ts` })) } } });
+    const list = Array.from({ length: 20 }, (_, i) => server(2000 + i));
+    const procs = { ok: true as const, data: { partial: false, list } };
+    const out = render({ info: many, processes: procs, showProcesses: true, height: 24, width: 50 });
+    // Three file rows: two files and the "more" line.
+    assert.equal(plain(out).filter((l) => /^ [▸ ] M {2}f\d+\.ts/.test(l)).length, 2);
+    assert.match(out, /▼ 18 more/);
+    assert.match(out, /● app feat\/panel\s+■20/);
+    assert.ok(plain(out).filter((l) => /pid 20\d\d/.test(l)).length <= MAX_PROCESS_ROWS - 1);
+    // The panel still fits its height and keeps the key bar.
+    assert.ok(plain(out).length <= 24);
+    assert.match(out, /quit/);
+    // A tall pane: the cap and the `+N more` line.
+    const tall = render({ info: many, processes: procs, showProcesses: true, height: 60, width: 50 });
+    assert.equal(plain(tall).filter((l) => /pid 20\d\d/.test(l)).length, MAX_PROCESS_ROWS - 1);
+    assert.match(tall, /\+15 more/);
+  });
+
+  it('shows each processes error and the partial note', () => {
+    const cases: [Section<Processes, ProcessesError>, RegExp][] = [
+      [{ ok: false, error: { kind: 'lsof-missing' } }, /processes: lsof not found/],
+      [{ ok: false, error: { kind: 'ps-missing' } }, /processes: ps not found/],
+      [{ ok: false, error: { kind: 'other', message: 'ps timed out' } }, /processes: ps timed out/],
+      [{ ok: true, data: { ...(PROCS.ok ? PROCS.data : { list: [] }), partial: true } }, /\(some processes not readable\)/],
+      [{ ok: true, data: { list: [], partial: false } }, /no agents or servers running/],
+    ];
+    for (const [processes, re] of cases) {
+      const out = render({ processes, showProcesses: true, width: 60 });
+      assert.match(out, re);
+      assert.match(out, /CHANGES 3/);
+    }
+    // With the detail view off an error stays in the heading, so the layout keeps its rows.
+    assert.match(render({ processes: { ok: false, error: { kind: 'lsof-missing' } }, width: 60 }), /WORKTREES 2 · processes: lsof not found/);
+    assert.doesNotMatch(render({ processes: { ok: true, data: { list: [], partial: true } }, width: 60 }), /not readable/);
+  });
+
+  it('strips escape sequences from process names', () => {
+    const evil = { ok: true as const, data: { partial: false, list: [proc({ pid: 7, kind: 'server', agent: undefined, command: 'x\x1b]0;owned\x07y' })] } };
+    const out = render({ processes: evil, showProcesses: true, width: 60 });
+    assert.equal(out.includes('\x1b]'), false);
+    assert.match(out, /■ xy/);
+  });
+
+  it('fits the key bar to the pane, dropping words before keys', () => {
+    assert.match(render({ width: 80 }), /j\/k enter open r refresh p processes q quit/);
+    assert.match(render({ width: 40 }), /j\/k enter open r refresh p q quit/);
+    for (const width of [20, 30, 40, 60, 80]) {
+      const bar = plain(render({ width })).filter((l) => /quit|j\/k/.test(l)).at(-1)!;
+      assert.ok([...bar].length <= width, `key bar too wide at ${width}: ${bar}`);
+    }
+  });
+});
+
+describe('process model', () => {
+  it('formats endpoints: port only for any address or loopback', () => {
+    assert.equal(endpointLabel({ address: '*', port: 3000 }), ':3000');
+    assert.equal(endpointLabel({ address: '127.0.0.1', port: 5173 }), ':5173');
+    assert.equal(endpointLabel({ address: '[::1]', port: 8080 }), ':8080');
+    assert.equal(endpointLabel({ address: '0.0.0.0', port: 80 }), ':80');
+    assert.equal(endpointLabel({ address: '192.168.1.5', port: 3000 }), '192.168.1.5:3000');
+    assert.equal(endpointLabel({ address: 'fe80::1', port: 3000 }), '[fe80::1]:3000');
+    assert.equal(endpointsLabel([{ address: '*', port: 3000 }, { address: '::', port: 3000 }, { address: '10.0.0.2', port: 9229 }]), ':3000 10.0.0.2:9229');
+  });
+
+  it('summarizes counts with singular and plural, leaving out zeros', () => {
+    assert.equal(processSummary({ agents: 1, servers: 0 }), '1 agent');
+    assert.equal(processSummary({ agents: 0, servers: 2 }), '2 servers');
+    assert.equal(processSummary({ agents: 3, servers: 1 }), '3 agents · 1 server');
+    assert.equal(processSummary({ agents: 0, servers: 0 }), '');
+  });
+
+  it('lays out process rows by worktree, with one row for +N more', () => {
+    const wts = info().worktrees;
+    assert.ok(wts.ok);
+    const list = [proc({ pid: 1, worktree: '/work/app-wt/hotfix' }), proc({ pid: 2 }), server(3), server(4)];
+    const all = layoutProcesses(list, wts.data, 10);
+    assert.deepEqual([...all.byWorktree.get('/work/app')!.map((p) => p.pid)], [2, 3, 4]);
+    assert.equal(all.hidden, 0);
+    const cut = layoutProcesses(list, wts.data, 3);
+    assert.deepEqual([...cut.byWorktree.get('/work/app')!.map((p) => p.pid)], [2, 3]);
+    assert.equal(cut.byWorktree.has('/work/app-wt/hotfix'), false);
+    assert.equal(cut.hidden, 2);
+    // Processes of a worktree that is not shown are counted, not lost.
+    assert.equal(layoutProcesses(list, wts.data.slice(0, 1), 10).hidden, 1);
+  });
+
+  it('budgets process rows only with the detail view on, capped, never below three file rows', () => {
+    const base = info();
+    assert.ok(base.status.ok);
+    const many = info({ status: { ok: true, data: { ...base.status.data, files: Array.from({ length: 50 }, (_, i) => ({ ...files[0]!, path: `f${i}` })) } } });
+    const procs: Section<Processes, ProcessesError> = { ok: true, data: { partial: true, list: Array.from({ length: 30 }, (_, i) => server(i)) } };
+    assert.deepEqual(budget(40, many, PR, processDemand(procs, false)), budget(40, many, PR));
+    assert.deepEqual(processDemand(undefined, true), { rows: 0, notes: 0 });
+    assert.deepEqual(processDemand(procs, true), { rows: 30, notes: 1 });
+    assert.deepEqual(processDemand({ ok: false, error: { kind: 'ps-missing' } }, true), { rows: 0, notes: 1 });
+    const tall = budget(60, many, PR, processDemand(procs, true));
+    assert.equal(tall.processes, MAX_PROCESS_ROWS);
+    assert.equal(tall.processNotes, 1);
+    assert.ok(tall.files < budget(60, many, PR).files);
+    for (let h = FIXED_ROWS; h < 40; h++) {
+      const b = budget(h, many, PR, processDemand(procs, true));
+      assert.ok(b.files >= 3, `files ${b.files} at height ${h}`);
+      assert.ok(b.processes <= MAX_PROCESS_ROWS);
+    }
+    // No room at all: no process rows, files keep their minimum.
+    const tiny = budget(FIXED_ROWS, many, PR, processDemand(procs, true));
+    assert.equal(tiny.processes, 0);
+    assert.equal(tiny.processNotes, 0);
+    assert.equal(tiny.files, 3);
+  });
+
+  it('picks the most verbose key bar that fits', () => {
+    assert.equal(keyBarText(keyBar(80)), 'j/k enter open r refresh p processes q quit');
+    assert.equal(keyBarText(keyBar(39)), 'j/k enter open r refresh p procs q quit');
+    assert.equal(keyBarText(keyBar(38)), 'j/k enter open r refresh p q quit');
+    assert.equal(keyBarText(keyBar(20)), 'j/k enter r p q');
+    assert.equal(keyBarText(keyBar(5)), 'j/k enter r p q');
   });
 });

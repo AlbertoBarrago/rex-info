@@ -1,7 +1,8 @@
 import { execRunner, type Runner } from './exec.js';
 import { findRepo, readCommits, readStatus, readWorktrees } from './git.js';
 import { readPr } from './pr.js';
-import { SCHEMA_VERSION, type PrError, type ProjectInfo, type PullRequest, type Section } from './types.js';
+import { readProcesses } from './procs.js';
+import { SCHEMA_VERSION, type PrError, type Processes, type ProcessesError, type ProjectInfo, type PullRequest, type Section } from './types.js';
 
 /** Runs one section's reader and turns a thrown error into that section's error state. */
 async function section<T>(read: () => Promise<T>): Promise<Section<T>> {
@@ -16,7 +17,7 @@ function failed<T>(error: string): Section<T> {
   return { ok: false, error };
 }
 
-export type GitInfo = Omit<ProjectInfo, 'pr'>;
+export type GitInfo = Omit<ProjectInfo, 'pr' | 'processes'>;
 
 /**
  * Everything that comes from git alone: cheap and local, so the panel
@@ -40,10 +41,25 @@ export async function prSnapshot(info: GitInfo, runner: Runner = execRunner): Pr
   return readPr(info.repo.data.root, info.status.data.branch, runner);
 }
 
+/**
+ * The processes section for a git snapshot: agents and servers running in
+ * its worktrees. Local but slower than git (a few subprocesses over every
+ * process of the machine), so the panel reads it on its own schedule.
+ */
+export async function processesSnapshot(info: GitInfo, runner: Runner = execRunner): Promise<Section<Processes, ProcessesError>> {
+  if (!info.worktrees.ok) return { ok: false, error: { kind: 'other', message: info.worktrees.error } };
+  try {
+    return await readProcesses(info.worktrees.data, runner);
+  } catch (e) {
+    return { ok: false, error: { kind: 'other', message: (e as Error).message } };
+  }
+}
+
 /** The whole snapshot, as `rex-info status` prints it. */
 export async function snapshot(dir: string, opts: { runner?: Runner; pr?: boolean; now?: () => number } = {}): Promise<ProjectInfo> {
   const runner = opts.runner ?? execRunner;
   const info = await gitSnapshot(dir, runner, opts.now);
-  const pr: Section<PullRequest, PrError> = opts.pr === false ? { ok: false, error: { kind: 'other', message: 'skipped (--no-pr)' } } : await prSnapshot(info, runner);
-  return { ...info, pr };
+  const skipped: Section<PullRequest, PrError> = { ok: false, error: { kind: 'other', message: 'skipped (--no-pr)' } };
+  const [pr, processes] = await Promise.all([opts.pr === false ? skipped : prSnapshot(info, runner), processesSnapshot(info, runner)]);
+  return { ...info, pr, processes };
 }
