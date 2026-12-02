@@ -2,6 +2,8 @@
 
 **Project info for the repo you're working in, one key away.**
 
+<img src="demo/rex-info.gif" alt="rex-info demo: a side panel showing a feature branch one commit ahead of its upstream, changed files with line counts and a moving selection, the branch's commits since origin/main, an open pull request with passed, failing and pending checks, and two worktrees whose Claude Code and Codex agents and dev server are listed after pressing p" width="440">
+
 A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with a key. It sits beside the focused pane and shows that pane's repository: the git status with per-file line counts, the branch's commits since its base, its pull request with check results, the repository's worktrees, and the coding agents and dev servers running in them. It follows the repository live, and `enter` on a changed file opens it in Neovim.
 
 ```text
