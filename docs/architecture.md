@@ -5,7 +5,8 @@
 One long-running process per panel (`rex-info ui`), plus short-lived ones for `status` and `doctor`. No daemon, no state on disk: everything shown is read from git and gh each time.
 
 ```text
-Rex: ctrl+b i ──► rex/rex-info.lua (rex_info_toggle)
+Rex: ctrl+b i ──► rex/rex-info.lua (rex_info_toggle = hide, else show)
+agent: rex-info show/hide ──► rex do -b $REX_BLOCK rex_info_show / rex_info_hide
                      │ new_split / detach_block / move_block / block.close
                      ▼
               terminal block "rex-info": rex-info ui -C <repo root>
@@ -32,12 +33,15 @@ Rex: ctrl+b i ──► rex/rex-info.lua (rex_info_toggle)
 | `src/format.ts` | Text and JSON output, `safe()`, relative times | yes |
 | `src/open.ts` | Path validation, rex-nvim link, `$EDITOR` command line | I/O |
 | `src/cli.ts`, `src/doctor.ts` | Commands | I/O |
+| `src/rex.ts` | `rex do` of the Lua actions for `show` and `hide` | I/O |
+| `src/skill.ts` | The bundled agent skill: read and install | I/O |
 | `src/ui/model.ts` | Selection, viewport, height budget | yes |
 | `src/ui/Panel.tsx` | The whole panel from data alone (no state, no effects) | yes |
 | `src/ui/App.tsx` | State, timers, watchers, keys, opening | I/O |
 | `src/ui/watch.ts` | `fs.watch` of the git dirs with debounce | I/O |
 | `src/ui/run.tsx` | Alternate screen, OSC 7 report, render | I/O |
-| `rex/rex-info.lua` | Rex action: toggle the panel | |
+| `rex/rex-info.lua` | Rex actions: show, hide, toggle the panel |
+| `skills/rex-info/SKILL.md` | Agent skill: open the panel and answer from `status --json` | |
 
 ## Decisions
 
@@ -106,6 +110,22 @@ The panel runs without a shell, so nothing would report its directory. `runPanel
 5. It exists for another directory: open the new panel first (step 6), then `rex.call("block.close", { session_id = ctx.session_id, block_id })` with the old block's id, captured before the split. If the split fails, the old panel is kept and the error is shown.
 6. None: `rex.session.new_split{ anchor_id = ctx.block_id, direction = "horizontal", side = "after", ratio = 0.7, focus = false, layout = rex.layout.block{ flavor = "com.superlogical.terminal.shell", label = "rex-info", options = { command = { "/usr/bin/env", "PATH=...", "rex-info", "ui", "-C", root }, cwd = root } } }`.
 
+### D11. Show, hide, toggle
+
+The Lua file has one `show(ctx, dir)` and one `hide(ctx)`; the three actions are thin wrappers, so placement logic lives in one place.
+
+- `rex_info_hide`: step 2 of D10, or nothing when no panel is placed in the anchor block's window.
+- `rex_info_show` (`args = { dir = "string?" }`, the same schema syntax as rex-scry's `severity`): steps 3 to 6 of D10, with `args.dir` in place of the focused pane's directory when given. It is idempotent: a panel already placed in this window whose `pwd` equals the root is left alone. A placed panel that has not reported its directory yet (just opened) is compared by the root it was opened for: `open_panel` records `requested_root[block_id] = root`, the block id taken from `new_split`'s `block_ids` (only the new blocks; the anchor is `anchor_id`), and `block.close` forgets it. The table lives as long as the loaded config. Only when both are unknown (a panel opened before a config reload) does it count as shown, so two quick calls never open two panels. A placed panel of another repository is replaced like any other (new split first, then `block.close`). Neither action takes focus.
+- `rex_info_toggle`: `hide`, and `show` with no `dir` when there was nothing to hide. That is the exact D10 flow: `requested_root` is read only for a panel placed in this window, which toggle never passes to `show`, so a detached panel with no `pwd` is still replaced.
+
+`test/lua/rex-info_spec.lua` runs the file against a fake `rex` global (through `test/lua.test.ts`, with `luajit` or `lua` from PATH; skipped with the reason when neither is installed). Its toggle cases pass unchanged against the `feat/v1-panel` version of the file.
+
+### D12. CLI to Lua bridge
+
+`rex-info show` and `hide` do not reimplement placement in TypeScript: they run the Lua actions with `rex --autostart=false do -b <block> <action> [--args JSON]` (through the `Runner`, no shell, 35 s timeout, a few seconds over Rex's 30 s action limit). The block is `--block`, else `$REX_BLOCK`; a full block id also names its session, so no `-s` is needed. `ctx.block_id` is then the agent's own pane, which becomes the anchor and the window the panel goes in. `-C` is checked and made physical before sending, because the action runs with Rex's working directory. For an unknown name `rex do` prints `Error: no action named "<name>". Run "rex actions" to list them.` (the API code is `not_found`). `isUnknownAction` maps only that message for the requested action, or `not_found` with the quoted action name, to "the Lua action is not installed" with the setup pointers; any other failure, a missing block included, carries rex's stderr unchanged. Explicit empty `--block`, `-C` and `--dir` are usage errors, checked before rex or the filesystem is touched. `REX_BIN` replaces the binary in tests.
+
+The agent skill ships in the package (`skills/`) and `skill install` copies it to `<dir>/rex-info/SKILL.md`, where `dir` is `--dir`, else `$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills`. It writes a uniquely named temp file in the destination dir (`.SKILL.md.<pid>.<random>.tmp`, flag `wx`), renames it over `SKILL.md`, and removes it if anything fails before rethrowing. `doctor` compares the installed copy with the bundled one (an unreadable path is a warning, not an exit) and checks that the installed `rex-info.lua` defines `rex_info_show` and `rex_info_hide`.
+
 ### Rex API relied on
 
 Checked with `rex api describe` and the [Rex Lua API reference](https://www.superlogical.com/rex/docs/reference/lua.md):
@@ -120,6 +140,7 @@ Checked with `rex api describe` and the [Rex Lua API reference](https://www.supe
 | `rex.call("block.close", { session_id, block_id })` | replace a panel of another repository | "It may be a detached block." `session_id` is passed explicitly because `rex.call` is a raw method call. |
 | `rex.exec(argv, { env, timeout })` | repository root | No shell. |
 | `rex.bind("ctrl+b>i", "rex_info_toggle")` | key | Free in the default keymap when this was written. |
+| `rex do -b BLOCK ACTION --args JSON` | `rex-info show`/`hide` | `client.action`: an unknown action name fails with `not_found`, printed by `rex do` as `no action named "<name>"`; the args are typed against the action's schema. |
 
 Verified live on 2026-12-02 in a separate Rex session, driven with `rex do -b <block> rex_info_toggle`: create, hide (`detach_block`, same block and process afterwards), show again in the same repository (`move_block`), show from a pane in another repository (`pwd` of the detached panel read through `block.method`, then `block.close` and a new split), hide with the panel itself focused, and the 5 s poll picking up working tree edits. Not checked: whether `move_block` restores the panel's exact previous width (the action passes `ratio = 0.7` anyway).
 

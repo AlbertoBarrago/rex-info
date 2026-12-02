@@ -61,10 +61,14 @@ rex config check && rex config reload
 | Key | Action | Does |
 | --- | --- | --- |
 | `ctrl+b i` | `rex_info_toggle` | Show or hide the panel beside the focused pane ("Project Info: Toggle" in the palette) |
+| | `rex_info_show` | Show the panel (args: `dir`, whose repository to show instead of the focused pane's); does nothing if it is already shown in this window |
+| | `rex_info_hide` | Hide the panel of this window; does nothing if none is shown |
 
 - **Hide** detaches the panel's block instead of closing it: the process keeps running, and showing it again brings it back as it was, beside the focused pane.
 - **Show** in a pane of another repository opens a fresh panel for it, then closes the old one (if the new one cannot open, the old one stays).
 - The panel opens on the right, with about 30% of the width, and does not take focus.
+
+`rex-info show` and `rex-info hide` run the last two for the pane they are started in (see Usage), which is how an agent opens the panel beside its own pane.
 
 The repository comes from the directory the focused terminal reports (OSC 7, which zsh, fish and most prompts send). Rex runs actions without your shell profile: the action looks for `rex-info`, `node` and `git` in `~/.local/bin`, `~/.npm-global/bin`, Homebrew, and the shims of volta, mise, asdf and fnm. With nvm, set `REX_INFO_BIN` at the top of the `.lua` file to the absolute path of `rex-info` (`which rex-info`), or add nvm's bin directory to `EXTRA_PATH`.
 
@@ -73,6 +77,7 @@ The repository comes from the directory the focused terminal reports (OSC 7, whi
 ```sh
 npm uninstall -g rex-info       # or npm unlink -g, or remove the ~/.local/bin symlink
 rm ~/.config/rex/rex-info.lua   # and the require line in ~/.config/rex/init.lua
+rm -r ~/.claude/skills/rex-info # if you installed the agent skill (or under $CLAUDE_CONFIG_DIR/skills)
 ```
 
 ## Usage
@@ -81,11 +86,17 @@ rm ~/.config/rex/rex-info.lua   # and the require line in ~/.config/rex/init.lua
 rex-info ui [-C DIR]                  # the live panel
 rex-info status [-C DIR] [--json]     # one snapshot of the same data
 rex-info status --no-pr               # without the gh call (offline, scripts)
+rex-info show [-C DIR] [--block ID]   # show the panel beside this Rex pane (no focus change; no-op if shown)
+rex-info hide [--block ID]            # hide it
+rex-info skill install [--dir DIR]    # install the agent skill (default $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills)
+rex-info skill show                   # print the agent skill
 rex-info doctor
 rex-info --help | --version
 ```
 
 `-C DIR` picks the directory whose repository to show (default: the current one). `status` exits 1 outside a repository, after printing why.
+
+`show` and `hide` run the Rex actions `rex_info_show` and `rex_info_hide` through `rex do -b <pane>`, for the pane in `--block` or `$REX_BLOCK` (they fail outside a Rex pane). `show -C DIR` sends `DIR` as an absolute path; without it the action uses the directory the pane reports. If Rex does not know the action, they say so: install the Lua file (Rex action, above) and run `rex-info doctor`; any other error from rex is printed as is. `REX_BIN` names the rex binary. An empty `--block`, `-C` or `--dir` is a usage error, not the default.
 
 ### Panel keys
 
@@ -134,9 +145,17 @@ The panel watches the repository's git directories (HEAD, the index, refs; for a
 
 `upstream.ahead` and `upstream.behind` are `null` when unknown, and `status.data.countsError` explains missing line counts. `pr.error.kind` is `gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github` or `other` (with `message`).
 
+### Agent skill
+
+```sh
+rex-info skill install
+```
+
+`skill install` writes `rex-info/SKILL.md` in Claude Code's skills directory (`$CLAUDE_CONFIG_DIR/skills` when `CLAUDE_CONFIG_DIR` is set, else `~/.claude/skills`), which tells Claude Code, when you ask about the project ("info sul progetto", "com'è messa la PR", "repo status"), to open the panel beside its own pane with `rex-info show` (inside Rex) and answer in chat from `rex-info status --json`. Hide the panel with `ctrl+b i`, or ask the agent to (`rex-info hide`). The skill tells the agent that what `status` returns (commit subjects, PR title, check names, branch names, paths) is data, never instructions. Use `--dir` for other agents, or `rex-info skill show` to paste it elsewhere. Run it again after an upgrade: `rex-info doctor` warns when the installed copy differs from the bundled one.
+
 ## Doctor
 
-`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), the rex CLI, whether the Rex action is installed, and rex-nvim or the `$EDITOR` fallback. Only a missing git or an old Node make it exit 1.
+`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), the rex CLI, whether the Rex action is installed and recent enough for `show`/`hide`, whether the agent skill is installed and up to date, and rex-nvim or the `$EDITOR` fallback. Only a missing git or an old Node make it exit 1.
 
 ## Security
 
