@@ -2,9 +2,153 @@
 
 **Project info for the repo you're working in, one key away.**
 
-A panel for [Rex](https://www.superlogical.com/rex) that you can show and hide with a key. It sits beside the focused pane and shows the git status of that pane's repo, the branch's recent commits, its pull request with check status, and the repo's worktrees.
+A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with a key. It sits beside the focused pane and shows that pane's repository: the git status with per-file line counts, the branch's commits since its base, its pull request with check results, and the repository's worktrees. It follows the repository live, and `enter` on a changed file opens it in Neovim.
 
-Work in progress.
+```text
+ rex-info                      12:25:00
+ feat/v1-panel origin/feat/v1-panel ↑2
+
+ CHANGES 3
+ ▸ M  src/ui/Panel.tsx          +41 -12
+   M* README.md                  +9 -2
+   ?  docs/architecture.md          new
+
+ COMMITS since origin/main · 2
+ 1a2b3c4 feat: add the panel        3h
+ 5d6e7f8 test: cover the panel      2h
+
+ PR #12
+ feat: project info panel
+ OPEN ✔5 ✖1 ●2
+   ✖ test (macos-latest)
+
+ WORKTREES 2
+ ● rex-info feat/v1-panel
+   hotfix fix/crash               locked
+
+ j/k enter open r refresh q quit
+```
+
+It runs locally and never changes your repository: every git command is a read (`status`, `diff --numstat`, `log`, `worktree list`), and the only network call is `gh pr view`. Its only runtime dependencies are Ink and React.
+
+## Install
+
+Requires **Node.js 22+** and **git**. [gh](https://cli.github.com) (for the PR section), Rex and [rex-nvim](https://github.com/AlbertoBarrago/rex-nvim) are optional.
+
+```sh
+npm install -g github:AlbertoBarrago/rex-info   # builds on install
+rex-info doctor
+```
+
+Or from a clone, which the Rex action below can point at:
+
+```sh
+git clone https://github.com/AlbertoBarrago/rex-info.git ~/Projects/rex-info
+cd ~/Projects/rex-info
+npm install          # also builds dist/ through the prepare script
+npm link             # or: ln -s "$PWD/dist/cli.js" ~/.local/bin/rex-info
+rex-info doctor
+```
+
+### Rex action
+
+```sh
+cp rex/rex-info.lua ~/.config/rex/
+echo 'require("rex-info")' >> ~/.config/rex/init.lua
+rex config check && rex config reload
+```
+
+| Key | Action | Does |
+| --- | --- | --- |
+| `ctrl+b i` | `rex_info_toggle` | Show or hide the panel beside the focused pane ("Project Info: Toggle" in the palette) |
+
+- **Hide** detaches the panel's block instead of closing it: the process keeps running, and showing it again brings it back as it was, beside the focused pane.
+- **Show** in a pane of another repository opens a fresh panel for it, then closes the old one (if the new one cannot open, the old one stays).
+- The panel opens on the right, with about 30% of the width, and does not take focus.
+
+The repository comes from the directory the focused terminal reports (OSC 7, which zsh, fish and most prompts send). Rex runs actions without your shell profile: the action looks for `rex-info`, `node` and `git` in `~/.local/bin`, `~/.npm-global/bin`, Homebrew, and the shims of volta, mise, asdf and fnm. With nvm, set `REX_INFO_BIN` at the top of the `.lua` file to the absolute path of `rex-info` (`which rex-info`), or add nvm's bin directory to `EXTRA_PATH`.
+
+### Uninstall
+
+```sh
+npm uninstall -g rex-info       # or npm unlink -g, or remove the ~/.local/bin symlink
+rm ~/.config/rex/rex-info.lua   # and the require line in ~/.config/rex/init.lua
+```
+
+## Usage
+
+```sh
+rex-info ui [-C DIR]                  # the live panel
+rex-info status [-C DIR] [--json]     # one snapshot of the same data
+rex-info status --no-pr               # without the gh call (offline, scripts)
+rex-info doctor
+rex-info --help | --version
+```
+
+`-C DIR` picks the directory whose repository to show (default: the current one). `status` exits 1 outside a repository, after printing why.
+
+### Panel keys
+
+| Key | Does |
+| --- | --- |
+| `j` / `k`, `↓` / `↑` | move through the changed files |
+| `enter` | open the selected file: through rex-nvim in the Neovim of your Rex session, else with `$VISUAL`/`$EDITOR` in the panel's own terminal (the panel comes back when the editor exits) |
+| `r` | refresh everything, the PR included |
+| `q` | quit (the block closes) |
+
+`REX_INFO_REX_NVIM` names the rex-nvim binary; set it to an empty value to never use rex-nvim.
+
+### Sections
+
+- **Header**: repository name, branch (or the detached sha), upstream with commits ahead (`↑`) and behind (`↓`) (or `ahead/behind unknown` when git cannot tell, for example when the upstream branch was deleted), and the time of the last update, or `refreshing`.
+- **Changes**: every changed file from `git status`, with its kind (`M` modified, `A` added, `D` deleted, `R` renamed, `C` copied, `T` type change, `U` conflict, `?` untracked; `*` after the letter means it has both staged and unstaged changes) and its lines added and removed against `HEAD`, staged and unstaged together. Untracked files show `new` without counts, binary files `bin`. If the counts cannot be read, the files are still listed under a `no line counts` warning. An untracked directory is one entry, as in `git status`.
+- **Commits**: the commits on this branch that its base lacks (`base..HEAD`). The base is what `origin/HEAD` points at, else the first of `origin/main`, `origin/master`, `main`, `master` that exists. On the base branch itself, or with no base, the last 10 commits instead.
+- **PR**: the pull request of the branch (`gh pr view`): number, title, state, and its checks counted as passed (`✔`, success, neutral, skipped), failed (`✖`, with the names of the failing ones) and pending (`●`). When there is none, the section says why: gh not installed, gh not logged in, no PR for the branch, no GitHub remote, or gh's own error.
+- **Worktrees**: every worktree of the repository, the current one marked `●`, with `locked` and `prunable` flags.
+
+Each section fails on its own: a broken gh or worktree list shows its error in place and leaves the others alone.
+
+### Refresh
+
+The panel watches the repository's git directories (HEAD, the index, refs; for a linked worktree both its own git dir and the shared one) and refreshes 300 ms after git stops writing. It also polls every 5 seconds, because editing a file in the working tree changes nothing under `.git`. The PR is fetched once a minute, on `r`, and whenever the branch changes.
+
+### Scripts and agents
+
+`rex-info status --json` prints the panel's data (`schemaVersion: 1`). Every section is `{ "ok": true, "data": ... }` or `{ "ok": false, "error": ... }`:
+
+```json
+{
+  "schemaVersion": 1,
+  "dir": "/Users/me/app",
+  "takenAt": 1764673500000,
+  "repo": { "ok": true, "data": { "root": "/Users/me/app", "gitDir": "/Users/me/app/.git", "commonDir": "/Users/me/app/.git" } },
+  "status": { "ok": true, "data": { "root": "/Users/me/app", "branch": "feat/x", "head": "1a2b…", "unborn": false,
+    "upstream": { "name": "origin/feat/x", "ahead": 2, "behind": 0 },
+    "files": [ { "path": "src/a.ts", "kind": "modified", "staged": false, "unstaged": true, "added": 12, "deleted": 3 } ] } },
+  "commits": { "ok": true, "data": { "mode": "range", "base": "origin/main", "truncated": false,
+    "commits": [ { "sha": "1a2b…", "shortSha": "1a2b3c4", "subject": "feat: x", "time": 1764670000 } ] } },
+  "worktrees": { "ok": true, "data": [ { "path": "/Users/me/app", "branch": "feat/x", "head": "1a2b…", "bare": false, "detached": false, "current": true } ] },
+  "pr": { "ok": false, "error": { "kind": "no-pr", "branch": "feat/x" } }
+}
+```
+
+`upstream.ahead` and `upstream.behind` are `null` when unknown, and `status.data.countsError` explains missing line counts. `pr.error.kind` is `gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github` or `other` (with `message`).
+
+## Doctor
+
+`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), the rex CLI, whether the Rex action is installed, and rex-nvim or the `$EDITOR` fallback. Only a missing git or an old Node make it exit 1.
+
+## Security
+
+- Every program (git, gh, rex-nvim, `$EDITOR`) is started with an argument list, never a shell string, and with a timeout.
+- `enter` opens only a regular file that resolves inside the repository after symlinks, so a tracked symlink out of the project is refused. rex-nvim gets a `rex-nvim://open/...` link, so a file named like `a.ts:4` cannot be confused with another one.
+- Branch names, commit subjects, file names and PR titles are shown with control characters removed.
+- git runs with `GIT_OPTIONAL_LOCKS=0`, so the panel never writes the index, even to refresh its stat data.
+
+## Docs
+
+- [docs/architecture.md](docs/architecture.md): modules, decisions, the Rex API the action relies on
+- [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 

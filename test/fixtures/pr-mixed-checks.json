@@ -1,0 +1,17 @@
+{
+  "isDraft": false,
+  "number": 42,
+  "state": "OPEN",
+  "title": "feat: add the project info panel",
+  "url": "https://github.com/example/repo/pull/42",
+  "statusCheckRollup": [
+    { "__typename": "CheckRun", "completedAt": "2026-12-01T10:00:00Z", "conclusion": "SUCCESS", "detailsUrl": "https://example.invalid/1", "name": "test (ubuntu-latest)", "startedAt": "2026-12-01T09:58:00Z", "status": "COMPLETED", "workflowName": "ci" },
+    { "__typename": "CheckRun", "completedAt": "2026-12-01T10:00:00Z", "conclusion": "FAILURE", "detailsUrl": "https://example.invalid/2", "name": "test (macos-latest)", "startedAt": "2026-12-01T09:58:00Z", "status": "COMPLETED", "workflowName": "ci" },
+    { "__typename": "CheckRun", "completedAt": "2026-12-01T10:00:00Z", "conclusion": "SKIPPED", "detailsUrl": "https://example.invalid/3", "name": "deploy", "startedAt": "2026-12-01T09:58:00Z", "status": "COMPLETED", "workflowName": "ci" },
+    { "__typename": "CheckRun", "completedAt": "0001-01-01T00:00:00Z", "conclusion": "", "detailsUrl": "https://example.invalid/4", "name": "review", "startedAt": "2026-12-01T09:58:00Z", "status": "IN_PROGRESS", "workflowName": "claude" },
+    { "__typename": "CheckRun", "completedAt": "2026-12-01T10:00:00Z", "conclusion": "CANCELLED", "detailsUrl": "https://example.invalid/5", "name": "lint", "startedAt": "2026-12-01T09:58:00Z", "status": "COMPLETED", "workflowName": "ci" },
+    { "__typename": "StatusContext", "context": "ci/legacy", "startedAt": "2026-12-01T09:58:00Z", "state": "PENDING", "targetUrl": "https://example.invalid/6" },
+    { "__typename": "StatusContext", "context": "coverage", "startedAt": "2026-12-01T09:58:00Z", "state": "ERROR", "targetUrl": "https://example.invalid/7" },
+    { "__typename": "StatusContext", "context": "license", "startedAt": "2026-12-01T09:58:00Z", "state": "SUCCESS", "targetUrl": "https://example.invalid/8" }
+  ]
+}
