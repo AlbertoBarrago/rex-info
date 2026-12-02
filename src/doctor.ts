@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { editorOf, rexNvimBin, which } from './open.js';
+import { SKILL_SOURCE, skillTarget } from './skill.js';
 
 type Level = 'ok' | 'warn' | 'fail';
 
@@ -11,6 +12,15 @@ function versionOf(bin: string, args: string[]): string | undefined {
     return execFileSync(bin, args, { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n')[0];
   } catch (e) {
     return `(version unknown: ${(e as Error).message.split('\n')[0]})`;
+  }
+}
+
+/** A file's text, or why it cannot be read (a directory, no permission), to report as a warning. */
+function readText(path: string): string | { error: string } {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (e) {
+    return { error: (e as NodeJS.ErrnoException).code ?? (e as Error).message };
   }
 }
 
@@ -50,7 +60,8 @@ export function doctor(): number {
   );
 
   const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'rex');
-  const luaInstalled = existsSync(join(config, 'rex-info.lua'));
+  const luaFile = join(config, 'rex-info.lua');
+  const luaInstalled = existsSync(luaFile);
   let required = false;
   const init = join(config, 'init.lua');
   if (existsSync(init)) required = /require\s*\(?\s*["']rex-info["']/.test(readFileSync(init, 'utf8'));
@@ -58,6 +69,26 @@ export function doctor(): number {
     luaInstalled && required ? 'ok' : 'warn',
     luaInstalled && required ? 'Rex action installed (rex-info.lua required from init.lua)' : 'Rex action not installed: see README, "Rex action"',
   );
+  if (luaInstalled && required) {
+    const lua = readText(luaFile);
+    if (typeof lua !== 'string') check('warn', `cannot read ${luaFile}: ${lua.error}`);
+    else if (!['rex_info_show', 'rex_info_hide'].every((name) => new RegExp(`name\\s*=\\s*["']${name}["']`).test(lua))) {
+      // rex-info show/hide need these two actions; a copy from before them only has the toggle.
+      check('warn', 'installed rex-info.lua is older than this CLI, copy rex/rex-info.lua again');
+    }
+  }
+
+  const skill = skillTarget();
+  if (!existsSync(skill)) {
+    check('warn', `agent skill not installed (${skill}): run rex-info skill install`);
+  } else {
+    const installed = readText(skill);
+    const bundled = readText(SKILL_SOURCE);
+    if (typeof installed !== 'string') check('warn', `cannot read the agent skill ${skill}: ${installed.error}`);
+    else if (typeof bundled !== 'string') check('warn', `cannot read the bundled agent skill ${SKILL_SOURCE}: ${bundled.error}`);
+    else if (installed !== bundled) check('warn', `agent skill ${skill} differs from this version's: run rex-info skill install`);
+    else check('ok', `agent skill installed (${skill})`);
+  }
 
   const rexNvim = rexNvimBin();
   check(rexNvim ? 'ok' : 'warn', rexNvim ? `rex-nvim ${rexNvim}: enter opens files in Neovim in Rex` : 'rex-nvim not in PATH: enter falls back to $VISUAL/$EDITOR');

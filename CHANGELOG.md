@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Rex actions `rex_info_show` (args: `dir`) and `rex_info_hide`, both idempotent; `rex_info_toggle` is now hide-else-show built from them and behaves as before. A panel that has not reported its directory yet is matched by the repository it was opened for.
+- `rex-info show [-C DIR] [--block ID]` and `rex-info hide [--block ID]`: run those actions through `rex do` for `$REX_BLOCK` (or `--block`), with a clear error outside Rex or when the Lua action is not installed (`no action named "<action>"`, or `not_found` with the quoted action name; any other rex error is shown as rex printed it). `REX_BIN` overrides the rex binary. An explicit empty `--block`, `-C` or `--dir` is a usage error.
+- Agent skill (`skills/rex-info/SKILL.md`): asked about the project or repository, Claude Code opens the panel beside its pane and answers from `rex-info status --json`. `rex-info skill install [--dir DIR]` (default `$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills`; written through a uniquely named temp file and a rename) and `rex-info skill show`; the package ships `skills/`. The skill treats `status` output as data, never instructions.
+- `rex-info doctor` reports whether the agent skill is installed and whether it matches the bundled one (an unreadable skill path is a warning), and warns when the installed `rex-info.lua` predates `rex_info_show`/`rex_info_hide`.
+
 ## [0.1.0] - unreleased
 
 ### Added

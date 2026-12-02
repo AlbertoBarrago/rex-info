@@ -9,6 +9,9 @@
 -- Then, in a pane sitting in your project:
 --   ctrl+b i   show or hide the panel (rex_info_toggle)
 --
+-- rex_info_show (args: dir) and rex_info_hide are the two halves of the
+-- toggle, both idempotent; `rex-info show` and `rex-info hide` call them.
+--
 -- Hiding detaches the panel's block instead of closing it: the process keeps
 -- running and comes back as it was. When the focused pane is in another
 -- repository, the hidden panel is closed and a fresh one opens for it.
@@ -116,13 +119,20 @@ local function find_blocks(ctx)
   return panel, window
 end
 
+-- The repository each panel opened by this file was asked to show, by block
+-- id. A panel reports its directory (OSC 7) only once it has started; until
+-- then this is the only way to tell which repository it is for. It lives as
+-- long as the loaded config (a reload empties it).
+local requested_root = {}
+
 local function close_block(ctx, block_id)
   local _, err = rex.call("block.close", { session_id = ctx.session_id, block_id = block_id })
   if err ~= nil then fail("opened the new panel, but cannot close the old one: " .. tostring(err)) end
+  requested_root[block_id] = nil
 end
 
 local function open_panel(ctx, root)
-  local _, err = rex.session.new_split{
+  local res, err = rex.session.new_split{
     anchor_id = ctx.block_id,
     direction = "horizontal",
     side      = "after",
@@ -139,6 +149,13 @@ local function open_panel(ctx, root)
     },
   }
   if err ~= nil then fail("cannot open the panel: " .. tostring(err)) end
+  -- block_ids lists only the new blocks (the anchor is anchor_id): here, the panel.
+  for _, id in ipairs((res and res.block_ids) or {}) do
+    if type(id) == "string" then
+      requested_root[id] = root
+      break
+    end
+  end
 end
 
 local function show_beside(ctx, block_id)
@@ -152,39 +169,88 @@ local function show_beside(ctx, block_id)
   if err ~= nil then fail("cannot show the panel: " .. tostring(err)) end
 end
 
+--- The panel placed in the anchor block's window, or nil.
+local function placed_here(panel, window)
+  if panel ~= nil and panel.placement == "placed" and window ~= nil and panel.window_id == window then
+    return panel
+  end
+  return nil
+end
+
+--- Shows the panel for `dir`'s repository (default: the anchor pane's
+--- directory) beside the anchor block, without taking focus. Idempotent: a
+--- panel already placed in this window for that repository is left alone.
+local function show(ctx, dir)
+  if ctx.block_id == nil then fail("no focused pane") end
+  local panel, window = find_blocks(ctx)
+  local root = repo_root(dir or focused_dir(ctx))
+  if panel == nil then
+    open_panel(ctx, root)
+    return
+  end
+  local panel_dir = block_dir(ctx, panel.block_id)
+  if placed_here(panel, window) then
+    -- A panel that has not reported its directory yet was opened a moment
+    -- ago: compare with the repository it was opened for. Only when that is
+    -- unknown too (opened before a config reload) does it count as shown, so
+    -- two quick calls never open two panels.
+    if panel_dir == nil then panel_dir = requested_root[panel.block_id] end
+    if panel_dir == nil or panel_dir == root then return end
+  elseif panel_dir == root then
+    -- Hidden, or in another window: bring it here.
+    show_beside(ctx, panel.block_id)
+    return
+  end
+  -- Another repository: open the new panel first, and close the old one
+  -- (by the id captured above) only once that worked. open_panel raises on
+  -- failure, so a failed split keeps the old panel and shows the error.
+  local old_id = panel.block_id
+  open_panel(ctx, root)
+  close_block(ctx, old_id)
+end
+
+--- Hides the panel placed in the anchor block's window, keeping its process
+--- (and its state) alive. Returns false when there was none.
+local function hide(ctx)
+  if ctx.block_id == nil then fail("no focused pane") end
+  local panel = placed_here(find_blocks(ctx))
+  if panel == nil then return false end
+  local _, err = rex.session.detach_block{ block_id = panel.block_id }
+  if err ~= nil then fail("cannot hide the panel: " .. tostring(err)) end
+  return true
+end
+
+rex.action{
+  name        = "rex_info_show",
+  title       = "Project Info: Show",
+  description = "Show the project info panel beside the focused pane (or for args.dir's repository); does nothing if it is already shown.",
+  keywords    = "project info git status branch commits pull request pr checks worktrees panel show open",
+  args        = { dir = "string?" },
+  run         = function(ctx, args)
+    local dir = args and args.dir
+    if dir == "" then dir = nil end
+    show(ctx, dir)
+  end,
+}
+
+rex.action{
+  name        = "rex_info_hide",
+  title       = "Project Info: Hide",
+  description = "Hide the project info panel of this window; does nothing if none is shown.",
+  keywords    = "project info panel hide close",
+  run         = function(ctx)
+    hide(ctx)
+  end,
+}
+
 rex.action{
   name        = "rex_info_toggle",
   title       = "Project Info: Toggle",
   description = "Show or hide a panel with the focused pane's git status, commits, pull request and worktrees.",
   keywords    = "project info git status branch commits pull request pr checks worktrees panel",
-  run         = function(ctx, args)
-    if ctx.block_id == nil then fail("no focused pane") end
-    local panel, window = find_blocks(ctx)
-
-    -- Shown in this window: hide it, keeping the process (and its state) alive.
-    -- Checked first, so toggling works with the panel itself focused.
-    if panel ~= nil and panel.placement == "placed" and panel.window_id == window then
-      local _, err = rex.session.detach_block{ block_id = panel.block_id }
-      if err ~= nil then fail("cannot hide the panel: " .. tostring(err)) end
-      return
-    end
-
-    local root = repo_root(focused_dir(ctx))
-    if panel == nil then
-      open_panel(ctx, root)
-      return
-    end
-    -- Hidden, or in another window: bring it here if it shows this repository.
-    if block_dir(ctx, panel.block_id) == root then
-      show_beside(ctx, panel.block_id)
-      return
-    end
-    -- Another repository: open the new panel first, and close the old one
-    -- (by the id captured above) only once that worked. open_panel raises on
-    -- failure, so a failed split keeps the old panel and shows the error.
-    local old_id = panel.block_id
-    open_panel(ctx, root)
-    close_block(ctx, old_id)
+  run         = function(ctx)
+    -- Hide is checked first, so toggling works with the panel itself focused.
+    if not hide(ctx) then show(ctx, nil) end
   end,
 }
 
