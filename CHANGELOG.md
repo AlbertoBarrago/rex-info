@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Agent skill (`skills/rex-info/SKILL.md`): asked about the project or repository, Claude Code opens the panel beside its pane and answers from `rex-info status --json`. `rex-info skill install [--dir DIR]` (default `$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills`; written through a uniquely named temp file and a rename) and `rex-info skill show`; the package ships `skills/`. The skill treats `status` output as data, never instructions.
 - `rex-info doctor` reports whether the agent skill is installed and whether it matches the bundled one (an unreadable skill path is a warning), and warns when the installed `rex-info.lua` predates `rex_info_show`/`rex_info_hide`.
 
+### Fixed
+
+- Two `rex-info show` started at the same moment for the same pane open one panel instead of two: `show` and `hide` run one at a time per pane, under a lock file in a private per-user directory of the temp dir (a lock left by a crashed process is taken over).
+
 ## [0.1.0] - unreleased
 
 ### Added

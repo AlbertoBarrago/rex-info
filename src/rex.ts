@@ -1,10 +1,27 @@
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { execRunner, type Runner } from './exec.js';
+import { ensurePrivateDir, withLock } from './lock.js';
 
 /**
  * A Lua action runs for up to 30 s before Rex gives up on it; a few seconds
  * more so Rex's own timeout message is the one reported.
  */
 const REX_DO_TIMEOUT_MS = 35_000;
+
+/**
+ * Lock file serializing the actions run for one pane. Two `rex-info show`
+ * started together for the same pane would otherwise both find no panel and
+ * open two: Rex runs concurrent actions without sharing the Lua state the
+ * idempotency relies on, so the guard has to be here, before `rex do`.
+ */
+export function paneLockPath(block: string, env: NodeJS.ProcessEnv = process.env): string {
+  // A per-user directory (the temp dir is shared between users on Linux), and
+  // a hash of the block id: any id maps to a safe name, and distinct ids never collide.
+  const dir = join(env.TMPDIR || tmpdir(), `rex-info-${process.getuid?.() ?? 'user'}`);
+  return join(dir, `${createHash('sha256').update(block).digest('hex').slice(0, 32)}.lock`);
+}
 
 export function rexBin(env: NodeJS.ProcessEnv = process.env): string {
   return env.REX_BIN || 'rex';
@@ -31,7 +48,8 @@ export function isUnknownAction(message: string, action: string): boolean {
 
 /**
  * Runs an action from `rex/rex-info.lua` for `block` through `rex do`, with
- * `--autostart=false` so it can never start a server as a side effect.
+ * `--autostart=false` so it can never start a server as a side effect, one
+ * at a time per pane (`paneLockPath`).
  * An unknown action (`isUnknownAction`) means the Lua file is not installed,
  * or not reloaded; any other failure carries rex's stderr as is.
  */
@@ -45,7 +63,12 @@ export async function rexDo(
   const bin = rexBin(env);
   const argv = ['--autostart=false', 'do', '-b', block, action];
   if (args) argv.push('--args', JSON.stringify(args));
-  const r = await run(bin, argv, { cwd: process.cwd(), timeout: REX_DO_TIMEOUT_MS, env });
+  const lock = paneLockPath(block, env);
+  await ensurePrivateDir(dirname(lock));
+  const r = await withLock(lock, () => run(bin, argv, { cwd: process.cwd(), timeout: REX_DO_TIMEOUT_MS, env }), {
+    // One rex do ahead of this one at most, in practice: wait as long as it can take.
+    timeoutMs: REX_DO_TIMEOUT_MS + 5_000,
+  });
   if (r.error?.code === 'ENOENT') throw new Error(`'${bin}' not found on PATH (set REX_BIN)`);
   if (r.error) throw new Error(`rex do ${action} failed: ${r.error.message}`);
   if (r.code === 0) return;
