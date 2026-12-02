@@ -1,0 +1,136 @@
+# Architecture
+
+## Shape
+
+One long-running process per panel (`rex-info ui`), plus short-lived ones for `status` and `doctor`. No daemon, no state on disk: everything shown is read from git and gh each time.
+
+```text
+Rex: ctrl+b i ──► rex/rex-info.lua (rex_info_toggle)
+                     │ new_split / detach_block / move_block / block.close
+                     ▼
+              terminal block "rex-info": rex-info ui -C <repo root>
+                     │
+   fs.watch(.git dirs) + 5 s poll ──► gitSnapshot ──► git rev-parse / status / diff --numstat / log / worktree list
+   60 s timer, r, branch switch   ──► prSnapshot  ──► gh pr view --json
+                     │
+                     ▼
+              Panel (Ink): header, changes, commits, PR, worktrees
+                     │ enter
+                     ▼
+              rex-nvim open rex-nvim://open/<path>   (else $VISUAL/$EDITOR, terminal suspended)
+```
+
+## Modules
+
+| File | Role | Pure |
+| --- | --- | --- |
+| `src/types.ts` | `ProjectInfo`, the `Section` union, `SCHEMA_VERSION` | yes |
+| `src/exec.ts` | `Runner`: `execFile` with an argument list and a timeout, injectable | I/O |
+| `src/git.ts` | Repository paths, status, numstat, base detection, commits, worktrees; their parsers | parsers yes |
+| `src/pr.ts` | `gh pr view`, check summary, error classification | parsers yes |
+| `src/snapshot.ts` | Runs the readers, turns each failure into its section's error | I/O |
+| `src/format.ts` | Text and JSON output, `safe()`, relative times | yes |
+| `src/open.ts` | Path validation, rex-nvim link, `$EDITOR` command line | I/O |
+| `src/cli.ts`, `src/doctor.ts` | Commands | I/O |
+| `src/ui/model.ts` | Selection, viewport, height budget | yes |
+| `src/ui/Panel.tsx` | The whole panel from data alone (no state, no effects) | yes |
+| `src/ui/App.tsx` | State, timers, watchers, keys, opening | I/O |
+| `src/ui/watch.ts` | `fs.watch` of the git dirs with debounce | I/O |
+| `src/ui/run.tsx` | Alternate screen, OSC 7 report, render | I/O |
+| `rex/rex-info.lua` | Rex action: toggle the panel | |
+
+## Decisions
+
+### D1. Same stack as rex-scry
+
+TypeScript on Node 22, ESM, TS 7, `node:test` through `tsx`, Ink 8 and React 19 as the only runtime dependencies. Ink and React load through a dynamic import in `cmdUi` only, so `status` and `doctor` start fast.
+
+### D2. Sections fail independently
+
+Every section of `ProjectInfo` is `{ ok: true, data } | { ok: false, error }`. `snapshot.ts` runs each reader inside one `try` that turns a thrown error into that section's `error`; nothing is caught anywhere else without becoming a visible state. A missing gh, a corrupt worktree entry or a timeout leave the other sections intact. The PR error is a discriminated union of its own (`gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github`, `other`), because each case asks the user for something different.
+
+### D3. Subprocesses: argument lists, timeouts, a fixed environment
+
+All git and gh calls go through one `Runner` (`execFile`, no shell, 10 s for git, 20 s for gh, 64 MiB buffer). A timeout kills with SIGKILL, so a wrapper script that ignores SIGTERM cannot hang a refresh. A non-zero exit is data, not an exception: "not a repository" and "no pull request" are answers. git runs with:
+
+- `GIT_OPTIONAL_LOCKS=0`: `git status` does not rewrite the index to refresh stat data. Without it the panel's own refresh would touch `.git/index`, fire the watcher, and refresh again.
+- `LC_ALL=C`: messages are matched in English (`not a git repository`).
+- `GIT_TERMINAL_PROMPT=0`: never waits for credentials.
+- `GIT_NO_LAZY_FETCH=1`: a partial clone never downloads missing blobs on a refresh. `core.fsmonitor` is left alone: it only makes `status` faster.
+
+gh runs with `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1` and `LC_ALL=C`. gh has no machine-readable error codes, so `classifyGhFailure` matches its messages; the "no GitHub host" check runs before the login check because that message also says `gh auth login`.
+
+### D4. What the git sections read
+
+- **Paths**: `git rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir`. In a linked worktree the git dir (HEAD, index) and the common dir (refs, packed-refs) differ, and both are watched.
+- **Status**: `git status --porcelain=v2 -z --branch --untracked-files=normal --ahead-behind`. The last two override `status.showUntrackedFiles=no` and `status.aheadBehind=false` in the user's config, which would make a dirty or diverged repository look clean. When git reports an upstream but no `branch.ab` line (the upstream ref is gone), ahead and behind are `null`, shown as unknown, never as up to date. `-z` keeps paths unquoted; a rename entry is followed by one more NUL field, the original path. Paths may contain spaces, so each entry is split on a fixed number of fields and the rest is the path.
+- **One commit per snapshot**: the line counts and the commit log use the oid `git status` reported (`branch.oid`), not `HEAD`, so a checkout between two commands cannot mix two commits in one snapshot.
+- **Line counts**: `git diff --no-ext-diff --no-textconv --numstat -z <oid>`, which counts staged and unstaged changes together. External diff drivers and textconv filters are off: they can be slow and change what is counted. Before the first commit, against the empty tree (its id asked from `git hash-object -t tree /dev/null`, since it depends on the hash algorithm). If the counts fail, the file list from `git status` is kept and the failure goes into `status.countsError`, shown as a warning line in CHANGES and in `status` output; commits and the PR are not affected.
+- **Untracked files have no counts.** git has no diff for them, and counting lines ourselves means reading arbitrary files (large, binary, generated) on every refresh. They show `new`. Untracked directories stay one entry (`git status`'s default `-unormal`), which bounds the list when a build output directory is not ignored; `enter` on one says it is not a regular file.
+- **Base**: `git symbolic-ref refs/remotes/origin/HEAD`, then the first existing of `origin/main`, `origin/master`, `main`, `master` (`rev-parse --verify`). On the base branch itself (`main` against `origin/main` counts) or with no base, the section shows the last 10 commits of HEAD; otherwise `base..HEAD`, up to 30. One extra commit is asked for to know whether the list was cut.
+- **Worktrees**: `git worktree list --porcelain -z` (git 2.36+). The current one is the one whose physical path equals the repository root.
+
+### D5. PR checks
+
+`statusCheckRollup` mixes CheckRuns (`status`, `conclusion`) and commit StatusContexts (`state`). Passed: `SUCCESS`, `NEUTRAL`, `SKIPPED`. Failed: `FAILURE`, `ERROR`, `CANCELLED`, `TIMED_OUT`, `ACTION_REQUIRED`, `STARTUP_FAILURE`. Everything else, including any CheckRun not `COMPLETED` and `STALE`, is pending. On a detached HEAD gh is not asked at all.
+
+### D6. Refresh
+
+- `fs.watch` on the git dir and the common dir (not recursive: HEAD, index, packed-refs, FETCH_HEAD) and on `refs` (recursive), debounced 300 ms into one refresh. `*.lock` events are ignored: git writes a lock and renames it, and the rename reports the final name.
+- A 5 s poll runs even while the watcher works. Editing a file in the working tree changes nothing under `.git`, so without the poll a file made dirty in the editor would not appear until the next git command. If no watcher starts, the status line says so and the poll is all there is.
+- One git refresh at a time: a change during a refresh schedules exactly one more.
+- The PR is fetched on the first snapshot, every 60 s, on `r`, and when the branch (or the repository) changes, with the branch named (`gh pr view <branch>`) so gh answers for the branch the git snapshot saw. Answers to an older request are dropped. The PR is stored with the branch it was fetched for and shown only while that branch is on screen: after a switch the section says loading, even in the frame before the refetch starts.
+- A refresh asked for while one runs returns the in-flight promise, which settles after one more pass. `r` awaits it before fetching the PR, so the PR always comes from a snapshot taken after the key press.
+
+### D7. The panel is a pure component
+
+`Panel.tsx` renders from props only, so tests render it with Ink's `renderToString` at a given width and check the text. `App.tsx` holds state and effects. Rows are a `Box` of fixed parts (`flexShrink={0}`) around one flexible `Text`: a fixed part allowed to shrink wraps onto a second line and breaks the layout. Paths truncate at the start (the file name stays visible), subjects at the end. `model.budget()` splits the height: PR and worktrees take the few rows they need, the changed files most of the rest (at least 3), commits what remains (up to 10).
+
+The selection is anchored to the file path, not the index, so a refresh that reorders the list keeps the cursor on the same file. A batch of keys (`jj`, `j\r` from `rex send` or key repeat) is replayed one key at a time with the selection threaded through, so each move is seen by the next key.
+
+### D8. Opening files
+
+`validateTarget` joins the path from `git status` to the physical repository root, resolves symlinks, and requires a regular file inside the root. Then rex-nvim gets `rex-nvim://open/<percent-encoded path>` (killed after 10 s; at most 64 KiB of its stderr is kept) (no line: the file opens where Neovim last had it), which cannot be confused with a `FILE:LINE` suffix. Without rex-nvim, `$VISUAL`/`$EDITOR` runs, with no timeout, in the panel's terminal through Ink's `suspendTerminal`, which hands the terminal over and redraws when the editor exits; vi-family editors get `--` before the path. Without either, the status line shows the path.
+
+### D9. The Rex action matches panels by OSC 7
+
+The panel runs without a shell, so nothing would report its directory. `runPanel` writes OSC 7 (`file://host/<path>`) itself before entering the alternate screen; the Lua action reads it back with the terminal's `pwd` method. The action passes the repository root (from `git rev-parse --show-toplevel`, physical like the panel's own report) as `-C`, so the two compare as strings.
+
+### D10. Toggle flow
+
+1. `rex.session.list_blocks{}`: find the focused block (`ctx.block_id`) and its `window_id`, and a block labeled `rex-info`, preferring one placed in that window.
+2. Placed in this window: `rex.session.detach_block{ block_id }`. The process keeps running. Checked before anything else, so the key also works with the panel itself focused.
+3. Otherwise, the focused directory: `rex.call("block.method", { session_id, block_id = ctx.block_id, method = "pwd", args = {} })`, then its repository root with `rex.exec({ "git", "-C", dir, "rev-parse", "--show-toplevel" })` (the directory itself outside a repository).
+   Only a `file://` report (OSC 7) is percent-decoded; a plain path is used as is. From git's output only the trailing newline is stripped, since a directory name may end in spaces.
+4. A panel exists (detached, or placed in another window) and its `pwd` equals that root: `rex.session.move_block{ block_id, anchor_block_id = ctx.block_id, direction = "horizontal", side = "after", ratio = 0.7 }`.
+5. It exists for another directory: open the new panel first (step 6), then `rex.call("block.close", { session_id = ctx.session_id, block_id })` with the old block's id, captured before the split. If the split fails, the old panel is kept and the error is shown.
+6. None: `rex.session.new_split{ anchor_id = ctx.block_id, direction = "horizontal", side = "after", ratio = 0.7, focus = false, layout = rex.layout.block{ flavor = "com.superlogical.terminal.shell", label = "rex-info", options = { command = { "/usr/bin/env", "PATH=...", "rex-info", "ui", "-C", root }, cwd = root } } }`.
+
+### Rex API relied on
+
+Checked with `rex api describe` and the [Rex Lua API reference](https://www.superlogical.com/rex/docs/reference/lua.md):
+
+| Call | Used for | Notes from the API description |
+| --- | --- | --- |
+| `rex.session.list_blocks{}` | find the panel and the focused block's window | `blocks[]` with `block_id`, `label`, `placement` (`placed`/`detached`, unknown values to be read as detached), `window_id` (absent when detached). `session_id` is filled in by `rex.session.*`. |
+| `rex.session.detach_block{ block_id }` | hide | The block keeps running. If it was the last block of its window, the window closes. |
+| `rex.session.move_block{ block_id, anchor_block_id, direction, side, ratio }` | show again | Places a detached block (or one from another window) in a new split; a detached block does not take focus. `ratio` is the share of the before part. Fails with `conflict` when the anchor's window is full. |
+| `rex.session.new_split{ ... }` | first show | As in rex-scry's panel action, with `focus = false`. |
+| `rex.call("block.method", { session_id, block_id, method = "pwd", args = {} })` | the focused pane's and the panel's directory | `pwd` returns the last reported directory as a `file://` URL (OSC 7) or a plain path. Called through `block.method` because it names the block explicitly, which works for detached blocks too. |
+| `rex.call("block.close", { session_id, block_id })` | replace a panel of another repository | "It may be a detached block." `session_id` is passed explicitly because `rex.call` is a raw method call. |
+| `rex.exec(argv, { env, timeout })` | repository root | No shell. |
+| `rex.bind("ctrl+b>i", "rex_info_toggle")` | key | Free in the default keymap when this was written. |
+
+Verified live on 2026-12-02 in a separate Rex session, driven with `rex do -b <block> rex_info_toggle`: create, hide (`detach_block`, same block and process afterwards), show again in the same repository (`move_block`), show from a pane in another repository (`pwd` of the detached panel read through `block.method`, then `block.close` and a new split), hide with the panel itself focused, and the 5 s poll picking up working tree edits. Not checked: whether `move_block` restores the panel's exact previous width (the action passes `ratio = 0.7` anyway).
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | `status` outside a repository, a missing `-C` directory, runtime error, `doctor` found Node too old or no git |
+| 64 | Usage error (sysexits `EX_USAGE`), `ui` without a terminal |
+
+## Not in v1
+
+Staging or any other write to the repository, PR review comments and the PR body, CI logs, multiple remotes (only `origin` is considered for the base), a Neovim plugin, a CI workflow.

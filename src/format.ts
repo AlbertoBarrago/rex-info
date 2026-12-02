@@ -1,0 +1,128 @@
+import { describePrError } from './pr.js';
+import type { ChangedFile, ProjectInfo } from './types.js';
+
+/**
+ * Removes terminal control sequences and control characters. Branch names,
+ * commit subjects, file names and PR titles are untrusted text: printed raw,
+ * an escape sequence in a subject could retitle the terminal or worse.
+ */
+export function safe(text: string): string {
+  return text
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+}
+
+/** A compact relative time: `now`, `45s`, `12m`, `3h`, `5d`, `7w`, `2y`. */
+export function ago(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 5) return 'now';
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  const d = Math.floor(h / 24);
+  if (d < 14) return `${d}d`;
+  if (d < 365) return `${Math.floor(d / 7)}w`;
+  return `${Math.floor(d / 365)}y`;
+}
+
+/** The one-letter mark of a change, as `git status -s` would show it. */
+export const KIND_MARK: Record<ChangedFile['kind'], string> = {
+  modified: 'M',
+  added: 'A',
+  deleted: 'D',
+  renamed: 'R',
+  copied: 'C',
+  typechange: 'T',
+  untracked: '?',
+  conflicted: 'U',
+};
+
+/** `+12 -3`, `bin`, `new` (untracked) or empty. */
+export function diffStat(f: ChangedFile): string {
+  if (f.kind === 'untracked') return 'new';
+  if (f.binary) return 'bin';
+  if (f.added === undefined || f.deleted === undefined) return '';
+  return `+${f.added} -${f.deleted}`;
+}
+
+export function fileLabel(f: ChangedFile): string {
+  return f.origPath ? `${f.origPath} -> ${f.path}` : f.path;
+}
+
+/** Plain text for `rex-info status`: the same sections the panel shows. */
+export function formatText(info: ProjectInfo, now = Date.now()): string {
+  const out: string[] = [];
+  const line = (s = ''): void => {
+    out.push(safe(s));
+  };
+  if (!info.repo.ok) {
+    line(`rex-info: ${info.repo.error}`);
+    return `${out.join('\n')}\n`;
+  }
+  const repo = info.repo.data;
+  line(`repo      ${repo.root}`);
+
+  if (info.status.ok) {
+    const st = info.status.data;
+    const branch = st.branch ?? `(detached ${st.head?.slice(0, 7) ?? '?'})`;
+    line(`branch    ${branch}${st.unborn ? ' (no commits yet)' : ''}`);
+    if (st.upstream) {
+      const { ahead, behind } = st.upstream;
+      line(`upstream  ${st.upstream.name}  ${ahead === null || behind === null ? 'ahead/behind unknown' : `ahead ${ahead}, behind ${behind}`}`);
+    }
+    else if (st.branch) line('upstream  none');
+    line('');
+    line(`CHANGES (${st.files.length})`);
+    if (st.countsError) line(`  (line counts unavailable: ${st.countsError})`);
+    if (st.files.length === 0) line('  clean');
+    for (const f of st.files) {
+      const stage = f.staged && f.unstaged ? 'staged+unstaged' : f.staged ? 'staged' : f.kind === 'untracked' ? '' : 'unstaged';
+      line(`  ${KIND_MARK[f.kind]} ${fileLabel(f)}  ${diffStat(f)}${stage ? `  (${stage})` : ''}`.trimEnd());
+    }
+  } else {
+    line(`status    error: ${info.status.error}`);
+  }
+
+  line('');
+  if (info.commits.ok) {
+    const c = info.commits.data;
+    line(c.mode === 'range' ? `COMMITS since ${c.base} (${c.commits.length}${c.truncated ? '+' : ''})` : `RECENT COMMITS${c.base ? ` (on ${c.base})` : ''}`);
+    if (c.commits.length === 0) line(c.mode === 'range' ? `  none ahead of ${c.base}` : '  none yet');
+    for (const cm of c.commits) line(`  ${cm.shortSha} ${cm.subject}  ${ago(now - cm.time * 1000)}`);
+    if (c.truncated) line('  ...');
+  } else {
+    line(`COMMITS   error: ${info.commits.error}`);
+  }
+
+  line('');
+  if (info.pr.ok) {
+    const pr = info.pr.data;
+    line(`PR #${pr.number} ${pr.title}`);
+    line(`  ${pr.isDraft ? 'DRAFT' : pr.state}  ${pr.url}`);
+    const ch = pr.checks;
+    line(`  checks: ${ch.pass} pass, ${ch.fail} fail, ${ch.pending} pending`);
+    for (const name of ch.failing) line(`    failing: ${name}`);
+  } else {
+    line(`PR        ${describePrError(info.pr.error)}`);
+  }
+
+  line('');
+  if (info.worktrees.ok) {
+    line(`WORKTREES (${info.worktrees.data.length})`);
+    for (const w of info.worktrees.data) {
+      const flags = [w.locked ? 'locked' : '', w.prunable ? 'prunable' : '', w.bare ? 'bare' : ''].filter(Boolean).join(', ');
+      line(`  ${w.current ? '*' : ' '} ${w.path}  ${w.branch ?? (w.detached ? `(detached ${w.head?.slice(0, 7) ?? ''})` : '')}${flags ? `  [${flags}]` : ''}`.trimEnd());
+    }
+  } else {
+    line(`WORKTREES error: ${info.worktrees.error}`);
+  }
+  return `${out.join('\n')}\n`;
+}
+
+/** `status --json`: the snapshot as is, stable key order, two-space indent. */
+export function formatJson(info: ProjectInfo): string {
+  return `${JSON.stringify(info, null, 2)}\n`;
+}
