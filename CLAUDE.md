@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`rex-info`: a project info panel for the Rex terminal multiplexer, toggled with `ctrl+b i`. It shows the focused pane's repository: git status with per-file `+/-`, recent commits on the branch vs its base, the branch's PR with check status (via `gh`), and worktrees. Consumers: the Ink panel (`rex-info ui`, `src/ui/`), the plain/JSON snapshot (`rex-info status [--json] [--no-pr]`), `rex-info doctor`, the Rex Lua actions (`rex/rex-info.lua`: show, hide, toggle), `rex-info show|hide` (run those actions through `rex do`, `src/rex.ts`), and the agent skill (`skills/rex-info/SKILL.md`, `rex-info skill install|show`, `src/skill.ts`). Ink and React are the only runtime dependencies and load only for `ui`. Same stack and conventions as rex-scry, rex-usage and rex-canvas.
+`rex-info`: a project info panel for the Rex terminal multiplexer, toggled with `ctrl+b i`. It shows the focused pane's repository: git status with per-file `+/-`, recent commits on the branch vs its base, the branch's PR with check status (via `gh`), and worktrees. Consumers: the Ink panel (`rex-info ui`, `src/ui/`), the plain/JSON snapshot (`rex-info status [--json] [--no-pr]`), `rex-info doctor`, the Rex Lua actions (`rex/rex-info.lua`: show, hide, toggle), `rex-info show|hide` (run those actions through `rex do`, one at a time per pane under a lock file, `src/rex.ts`, `src/lock.ts`), and the agent skill (`skills/rex-info/SKILL.md`, `rex-info skill install|show`, `src/skill.ts`). Ink and React are the only runtime dependencies and load only for `ui`. Same stack and conventions as rex-scry, rex-usage and rex-canvas.
 
 ## Commands
 
