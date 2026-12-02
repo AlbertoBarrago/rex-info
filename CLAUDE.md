@@ -1,0 +1,41 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+`rex-info`: a project info panel for the Rex terminal multiplexer, toggled with `ctrl+b i`. It shows the focused pane's repository: git status with per-file `+/-`, recent commits on the branch vs its base, the branch's PR with check status (via `gh`), and worktrees. Consumers: the Ink panel (`rex-info ui`, `src/ui/`), the plain/JSON snapshot (`rex-info status [--json] [--no-pr]`), `rex-info doctor`, and the Rex Lua action (`rex/rex-info.lua`). Ink and React are the only runtime dependencies and load only for `ui`. Same stack and conventions as rex-scry, rex-usage and rex-canvas.
+
+## Commands
+
+```sh
+npm run dev -- status -C . --no-pr          # run from source (tsx src/cli.ts)
+npm run build                               # tsc to dist/ + chmod +x dist/cli.js
+npm run typecheck
+npm test                                    # tsx --test test/*.test.ts (node:test)
+npx tsx --test test/git.test.ts             # single file
+npx tsx --test --test-name-pattern="worktree" test/*.test.ts   # single test
+rex config check rex/rex-info.lua           # validate the Rex action
+```
+
+Tests never call real gh and never touch global git config: git tests build throwaway repos (local bare remote for ahead/behind) with per-repo `user.name`/`user.email`; `pr.ts` is tested through an injected `Runner` and JSON fixtures in `test/fixtures/`; the stateless `Panel` is tested with Ink's `renderToString`, and `test/app.test.ts` renders the whole `App` on fake stdin/stdout with an injected `runner` (fake gh, real git) to cover refresh and PR ordering. `REX_INFO_REX_NVIM` points the opener at a stub.
+
+To check against real Rex without touching the user's sessions: create a separate session (`rex new rex-info-test -c <dir> --json`), drive the action with `rex do -s <session> -b <block> rex_info_toggle`, inspect with `rex block ls -s <session>` (placement `placed`/`detached`) and `rex capture -s <session> -b <panel> --trim`, then `rex kill rex-info-test`. The installed action is a copy in `~/.config/rex/rex-info.lua`: after editing `rex/rex-info.lua`, copy it again and run `rex config reload`.
+
+## Architecture
+
+Read `docs/architecture.md` (decisions and the Rex Lua API calls the toggle relies on). Key points that span files:
+
+- Every section of `ProjectInfo` (`types.ts`) is `{ ok: true, data } | { ok: false, error }`; `snapshot.ts` is the single place that turns a reader's thrown error into a section error. The PR error is its own union (`gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github`, `other`). Do not add catches elsewhere.
+- All git/gh calls go through the `Runner` in `exec.ts` (`execFile`, no shell, timeouts). A non-zero exit is data, not an exception. git runs with `GIT_OPTIONAL_LOCKS=0` (otherwise the panel's own `git status` rewrites `.git/index`, fires the watcher, and loops) and `LC_ALL=C` (messages matched in English).
+- `classifyGhFailure` (`pr.ts`) matches gh's messages: the "no GitHub host" check must stay before the login check, because that message also contains `gh auth login`.
+- Refresh (`ui/App.tsx`, `ui/watch.ts`): `fs.watch` on the git dir and common dir (they differ in linked worktrees) with a 300 ms debounce that ignores `*.lock`, plus an always-on 5 s poll (working tree edits do not touch `.git`), PR refetched every 60 s, on `r` and on branch switch.
+- The panel writes OSC 7 itself at start (`ui/run.tsx`): it runs without a shell, and the Lua toggle reads its directory through `block.method` `pwd` to decide whether a hidden panel can be shown again or must be replaced for another repository.
+- Toggle (`rex/rex-info.lua`): placed in the current window, then `detach_block` (hide, process keeps running); detached with the same repo root, then `move_block` beside the focused block; otherwise `new_split` labeled `rex-info` first, and `block.close` of the old panel only once the split succeeded (a failed split keeps the old panel).
+- `status --json` carries `SCHEMA_VERSION` (`types.ts`): bump it on breaking changes.
+- `open.ts` validates that the selected path resolves inside the repo root before opening it via a `rex-nvim://open/...` link, else `$VISUAL`/`$EDITOR`.
+
+## Rex constraints
+
+- `rex.exec` runs without the user's shell profile: the Lua file builds `PATH` itself (`search_path()`); with nvm, set `REX_INFO_BIN` to an absolute path.
+- Rex has no hide for blocks other than `detach_block`: a detached block keeps running and is listed with placement `detached`.
