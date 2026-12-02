@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { editorOf, rexNvimBin, which } from './open.js';
+import { findLsof } from './procs.js';
 import { SKILL_SOURCE, skillTarget } from './skill.js';
 
 type Level = 'ok' | 'warn' | 'fail';
@@ -16,6 +17,17 @@ function versionOf(bin: string, args: string[]): string | undefined {
 }
 
 /** A file's text, or why it cannot be read (a directory, no permission), to report as a warning. */
+/** True when `path` exists and this user may execute it, as the processes reader needs. */
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    // Missing or not executable: both mean "not this candidate".
+    return false;
+  }
+}
+
 function readText(path: string): string | { error: string } {
   try {
     return readFileSync(path, 'utf8');
@@ -26,7 +38,7 @@ function readText(path: string): string | { error: string } {
 
 /**
  * Reports what works and what is missing. Only `fail` (the panel cannot work
- * at all: old Node, no git) exits non-zero; gh, Rex and rex-nvim are
+ * at all: old Node, no git) exits non-zero; gh, lsof, Rex and rex-nvim are
  * optional and each one only turns a feature off.
  */
 export function doctor(): number {
@@ -51,6 +63,11 @@ export function doctor(): number {
     if (auth.error) check('warn', `gh auth status could not run: ${auth.error.message}`);
     else check(auth.status === 0 ? 'ok' : 'warn', auth.status === 0 ? 'gh is logged in' : 'gh is not logged in: run gh auth login for the PR section');
   }
+
+  const lsof = findLsof((name) => which(name), isExecutable);
+  check(lsof ? 'ok' : 'warn', lsof ? `lsof ${lsof}: agents and servers in the worktrees` : 'lsof not found (PATH, /usr/sbin, /usr/bin): the processes section stays empty');
+  const ps = which('ps');
+  check(ps ? 'ok' : 'warn', ps ? `ps ${ps}` : 'ps not in PATH: the processes section stays empty');
 
   const rex = which('rex');
   check(rex ? 'ok' : 'warn', rex ? `rex CLI ${rex}` : 'rex CLI not in PATH (needed only for the Rex action)');

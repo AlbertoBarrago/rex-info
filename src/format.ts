@@ -1,5 +1,6 @@
 import { describePrError } from './pr.js';
-import type { ChangedFile, ProjectInfo } from './types.js';
+import { describeProcessesError } from './procs.js';
+import type { ChangedFile, Endpoint, ProjectInfo } from './types.js';
 
 /**
  * Removes terminal control sequences and control characters. Branch names,
@@ -50,6 +51,11 @@ export function diffStat(f: ChangedFile): string {
 
 export function fileLabel(f: ChangedFile): string {
   return f.origPath ? `${f.origPath} -> ${f.path}` : f.path;
+}
+
+/** `*:3000`, `127.0.0.1:5173`, `[::1]:8080`: an IPv6 address gets its brackets back. */
+export function formatEndpoint(e: Endpoint): string {
+  return e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`;
 }
 
 /** Plain text for `rex-info status`: the same sections the panel shows. */
@@ -118,6 +124,25 @@ export function formatText(info: ProjectInfo, now = Date.now()): string {
     }
   } else {
     line(`WORKTREES error: ${info.worktrees.error}`);
+  }
+
+  line('');
+  if (info.processes.ok) {
+    const { list, partial } = info.processes.data;
+    line(`PROCESSES (${list.length})`);
+    if (list.length === 0) line('  none');
+    // Grouped by worktree; within one, the list's order (agents first, then by pid).
+    for (const wt of [...new Set(list.map((p) => p.worktree))].sort()) {
+      line(`  ${wt}`);
+      for (const p of list.filter((x) => x.worktree === wt)) {
+        const where = p.endpoints.length ? `  ${p.endpoints.map(formatEndpoint).join(', ')}` : '';
+        if (p.kind === 'agent') line(`    agent   ${p.command}  pid ${p.pid}  ${ago(now - p.startedAt)}${where}`);
+        else line(`    server  ${p.command}${where}  pid ${p.pid}`);
+      }
+    }
+    if (partial) line('  (partial: some working directories could not be read)');
+  } else {
+    line(`PROCESSES error: ${describeProcessesError(info.processes.error)}`);
   }
   return `${out.join('\n')}\n`;
 }
