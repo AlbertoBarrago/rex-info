@@ -16,7 +16,7 @@ function failed<T>(error: string): Section<T> {
   return { ok: false, error };
 }
 
-export type GitInfo = Omit<ProjectInfo, 'pr'>;
+export type GitInfo = Omit<ProjectInfo, 'pr' | 'processes'>;
 
 /**
  * Everything that comes from git alone: cheap and local, so the panel
@@ -45,5 +45,6 @@ export async function snapshot(dir: string, opts: { runner?: Runner; pr?: boolea
   const runner = opts.runner ?? execRunner;
   const info = await gitSnapshot(dir, runner, opts.now);
   const pr: Section<PullRequest, PrError> = opts.pr === false ? { ok: false, error: { kind: 'other', message: 'skipped (--no-pr)' } } : await prSnapshot(info, runner);
-  return { ...info, pr };
+  // Placeholder until the processes reader lands (feat/agents-and-servers).
+  return { ...info, pr, processes: { ok: false, error: { kind: 'other', message: 'not implemented' } } };
 }
