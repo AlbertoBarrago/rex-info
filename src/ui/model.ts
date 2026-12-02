@@ -1,5 +1,5 @@
 import type { GitInfo } from '../snapshot.js';
-import type { ChangedFile, PrError, PullRequest, Section } from '../types.js';
+import type { ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Worktree } from '../types.js';
 
 /**
  * The path the cursor is on. The cursor is anchored to the path, not the
@@ -37,6 +37,10 @@ export interface Budget {
   worktrees: number;
   /** Failing check names shown under the PR. */
   failing: number;
+  /** Process detail rows under the worktrees, the `+N more` line included. Always 0 with the detail view off. */
+  processes: number;
+  /** Lines about the processes section itself (error, partial read, none running). Always 0 with the detail view off. */
+  processNotes: number;
 }
 
 /** Rows outside the lists: header (2) and its margin, four section headings, three gaps, the key bar. */
@@ -44,6 +48,20 @@ export const FIXED_ROWS = 3 + 4 + 3 + 1;
 export const MAX_WORKTREES = 4;
 export const MAX_FAILING = 3;
 export const MAX_COMMITS = 10;
+/** Process detail rows, `+N more` included: the worktree area must not swallow the lists above it. */
+export const MAX_PROCESS_ROWS = 6;
+/** The changed files never get fewer rows than this, whatever the process rows ask for. */
+const MIN_FILE_ROWS = 3;
+
+/** What the process detail view adds to the worktree area, before the budget caps it. */
+export function processDemand(procs: Section<Processes, ProcessesError> | undefined, show: boolean): { rows: number; notes: number } {
+  // Pending first read: nothing extra, so the layout does not jump when the answer lands.
+  if (!show || !procs) return { rows: 0, notes: 0 };
+  if (!procs.ok) return { rows: 0, notes: 1 };
+  const { list, partial } = procs.data;
+  // An empty list says so in one line, so `p` never looks like it did nothing.
+  return { rows: list.length, notes: partial || list.length === 0 ? 1 : 0 };
+}
 
 /**
  * Splits the pane's height between the sections. The PR and worktrees take
@@ -51,7 +69,12 @@ export const MAX_COMMITS = 10;
  * on) get most of the rest, with a minimum of 3; commits get what the files
  * leave, up to MAX_COMMITS. "more" lines are part of each list's rows.
  */
-export function budget(height: number, info: GitInfo | undefined, pr: Section<PullRequest, PrError> | undefined): Budget {
+export function budget(
+  height: number,
+  info: GitInfo | undefined,
+  pr: Section<PullRequest, PrError> | undefined,
+  procs: { rows: number; notes: number } = { rows: 0, notes: 0 },
+): Budget {
   const files = info?.status.ok ? info.status.data.files.length : 0;
   const commits = info?.commits.ok ? info.commits.data.commits.length : 0;
   const worktrees = info?.worktrees.ok ? info.worktrees.data.length : 0;
@@ -61,12 +84,18 @@ export function budget(height: number, info: GitInfo | undefined, pr: Section<Pu
   const failing = Math.min(failingCount, MAX_FAILING);
   const wt = info?.worktrees.ok ? Math.min(worktrees, MAX_WORKTREES) : 1;
   const warning = info?.status.ok && info.status.data.countsError ? 1 : 0;
-  const free = Math.max(0, height - FIXED_ROWS - prRows - failing - wt - warning);
+  const before = Math.max(0, height - FIXED_ROWS - prRows - failing - wt - warning);
+  // Process rows come out of what the lists would get, but leave the files their minimum and the commits
+  // two rows (one commit and its "more" line), so neither list is squeezed past what it can draw.
+  const spare = Math.max(0, before - MIN_FILE_ROWS - Math.min(commits, 2));
+  const processNotes = Math.min(procs.notes, spare);
+  const processes = Math.min(procs.rows, MAX_PROCESS_ROWS, spare - processNotes);
+  const free = before - processNotes - processes;
   const commitShare = Math.min(commits, MAX_COMMITS, Math.max(2, Math.floor(free * 0.35)));
   // Files first, but never below 3 rows; commits take whatever the files leave.
-  const fileRows = Math.min(Math.max(files, 1), Math.max(3, free - commitShare));
+  const fileRows = Math.min(Math.max(files, 1), Math.max(MIN_FILE_ROWS, free - commitShare));
   const commitRows = Math.min(commits, MAX_COMMITS, Math.max(1, free - fileRows));
-  return { files: fileRows, commits: commitRows, worktrees: wt, failing };
+  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes };
 }
 
 /** `12:03:44` in local time. */
@@ -78,4 +107,115 @@ export function clock(ms: number): string {
 /** The last path segment, for a header that has little room. */
 export function baseName(path: string): string {
   return path.split('/').filter(Boolean).at(-1) ?? path;
+}
+
+/** The worktrees in display order: the current one first, so it is never the one cut off. */
+export function orderWorktrees(all: readonly Worktree[]): Worktree[] {
+  return [...all.filter((w) => w.current), ...all.filter((w) => !w.current)];
+}
+
+/** Agents and servers in one list, for a heading or a row. */
+export interface ProcessCounts {
+  agents: number;
+  servers: number;
+}
+
+export function countProcesses(list: readonly RunningProcess[]): ProcessCounts {
+  let agents = 0;
+  for (const p of list) if (p.kind === 'agent') agents++;
+  return { agents, servers: list.length - agents };
+}
+
+/** `2 agents · 1 server`, zero parts left out; empty when nothing runs. */
+export function processSummary({ agents, servers }: ProcessCounts): string {
+  const parts: string[] = [];
+  if (agents > 0) parts.push(`${agents} ${agents === 1 ? 'agent' : 'agents'}`);
+  if (servers > 0) parts.push(`${servers} ${servers === 1 ? 'server' : 'servers'}`);
+  return parts.join(' · ');
+}
+
+const ANY_OR_LOOPBACK = new Set(['*', '0.0.0.0', '::', '127.0.0.1', '::1', 'localhost']);
+
+/**
+ * `:3000` for a socket on every address or on loopback (what you open as
+ * localhost), `192.168.1.5:3000` or `[fe80::1]:3000` when it is bound to
+ * one specific address, since that is the only one it answers on.
+ */
+export function endpointLabel(e: Endpoint): string {
+  const address = e.address.replace(/^\[(.*)\]$/, '$1');
+  if (ANY_OR_LOOPBACK.has(address) || address.startsWith('127.')) return `:${e.port}`;
+  return address.includes(':') ? `[${address}]:${e.port}` : `${address}:${e.port}`;
+}
+
+/** The endpoints of one process, each port once (IPv4 and IPv6 wildcards collapse into one `:3000`). */
+export function endpointsLabel(endpoints: readonly Endpoint[]): string {
+  return [...new Set(endpoints.map(endpointLabel))].join(' ');
+}
+
+/** Which process rows the detail view draws under each worktree, and how many go to `+N more`. */
+export interface ProcessLayout {
+  /** Keyed by `Worktree.path`; worktrees without visible processes are absent. */
+  byWorktree: Map<string, RunningProcess[]>;
+  hidden: number;
+}
+
+/**
+ * Fills `limit` rows with processes, worktree by worktree in display order
+ * (the reader's own order inside each). One row goes to `+N more` when not
+ * all of them fit, and processes of worktrees cut from the list are counted
+ * there too.
+ */
+export function layoutProcesses(list: readonly RunningProcess[], shown: readonly Worktree[], limit: number): ProcessLayout {
+  const room = list.length > limit ? Math.max(0, limit - 1) : limit;
+  const byWorktree = new Map<string, RunningProcess[]>();
+  let used = 0;
+  for (const w of shown) {
+    for (const p of list) {
+      if (p.worktree !== w.path || used >= room) continue;
+      const rows = byWorktree.get(w.path) ?? [];
+      rows.push(p);
+      byWorktree.set(w.path, rows);
+      used++;
+    }
+  }
+  return { byWorktree, hidden: list.length - used };
+}
+
+/** One key in the key bar: the key, and what it does when there is room to say. */
+export interface KeyHint {
+  key: string;
+  label?: string;
+}
+
+/** Key bars from most to least verbose; `keyBar` takes the first that fits. */
+const KEY_BARS: readonly (readonly KeyHint[])[] = [
+  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: 'r', label: 'refresh' }, { key: 'p', label: 'processes' }, { key: 'q', label: 'quit' }],
+  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: 'r', label: 'refresh' }, { key: 'p', label: 'procs' }, { key: 'q', label: 'quit' }],
+  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: 'r', label: 'refresh' }, { key: 'p' }, { key: 'q', label: 'quit' }],
+  [{ key: 'j/k' }, { key: 'enter' }, { key: 'r' }, { key: 'p' }, { key: 'q' }],
+];
+
+/** The plain text of a key bar, as it takes up columns. */
+export function keyBarText(hints: readonly KeyHint[]): string {
+  return hints.map((h) => (h.label ? `${h.key} ${h.label}` : h.key)).join(' ');
+}
+
+/**
+ * The most verbose key bar that fits `columns`: labels shrink, then go,
+ * before a key would be cut off. Below the shortest one, the text truncates.
+ */
+export function keyBar(columns: number): readonly KeyHint[] {
+  return KEY_BARS.find((bar) => keyBarText(bar).length <= columns) ?? KEY_BARS[KEY_BARS.length - 1]!;
+}
+
+/** The one line that replaces the process rows when the section failed. */
+export function processesErrorLine(e: ProcessesError): string {
+  switch (e.kind) {
+    case 'lsof-missing':
+      return 'processes: lsof not found';
+    case 'ps-missing':
+      return 'processes: ps not found';
+    case 'other':
+      return `processes: ${e.message}`;
+  }
 }

@@ -2,8 +2,8 @@ import { type Key, useApp, useInput, useWindowSize } from 'ink';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { execRunner, type Runner } from '../exec.js';
 import { editorOf, openWithEditor, openWithRexNvim, rexNvimBin, validateTarget } from '../open.js';
-import { gitSnapshot, prSnapshot, type GitInfo } from '../snapshot.js';
-import type { ChangedFile, PrError, PullRequest, Section } from '../types.js';
+import { gitSnapshot, prSnapshot, processesSnapshot, type GitInfo } from '../snapshot.js';
+import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, Section } from '../types.js';
 import { moveSelection, resolveSelection } from './model.js';
 import { Panel, type Status } from './Panel.js';
 import { watchRepo } from './watch.js';
@@ -16,7 +16,14 @@ import { watchRepo } from './watch.js';
 export const POLL_MS = 5_000;
 /** gh goes to the network: once a minute, plus on `r` and on a branch switch. */
 export const PR_POLL_MS = 60_000;
-/** Clock for the relative commit dates. */
+/**
+ * Processes have their own cadence, apart from the git poll: `ps` and
+ * `lsof` cost more than `git status`, and nothing under `.git` tells when
+ * an agent or a server starts or stops. Also read after a git refresh that
+ * changed the worktree paths, and on `r`.
+ */
+export const PROCS_POLL_MS = 10_000;
+/** Clock for the relative commit dates and process ages. */
 const TICK_MS = 15_000;
 /** How long a status message stays before the key bar comes back. */
 const STATUS_MS = 6_000;
@@ -45,7 +52,6 @@ const NO_KEY: Key = {
   numLock: false,
 };
 
-/** `runner` replaces git and gh in tests; the panel itself always uses the real one. */
 /** Identifies the repository and branch (or detached sha) a PR belongs to. */
 function branchKeyOf(info: GitInfo): string {
   const root = info.repo.ok ? info.repo.data.root : '';
@@ -53,7 +59,22 @@ function branchKeyOf(info: GitInfo): string {
   return `${root}\0${branch}`;
 }
 
-export function App({ dir, runner = execRunner }: { dir: string; runner?: Runner }) {
+/** The worktree paths a process read depends on: a new read is due when they change. */
+function worktreesKeyOf(info: GitInfo): string {
+  return info.worktrees.ok ? info.worktrees.data.map((w) => w.path).sort().join('\0') : '';
+}
+
+export type ProcessesReader = (info: GitInfo, runner: Runner) => Promise<Section<Processes, ProcessesError>>;
+
+export interface AppProps {
+  dir: string;
+  /** Replaces git, gh, ps and lsof in tests; the panel itself always uses the real one. */
+  runner?: Runner;
+  /** Replaces the processes reader in tests, to hold or count its reads. */
+  readProcesses?: ProcessesReader;
+}
+
+export function App({ dir, runner = execRunner, readProcesses = processesSnapshot }: AppProps) {
   const { exit, suspendTerminal } = useApp();
   const { columns: width, rows: height } = useWindowSize();
   const [git, setGit] = useState<GitInfo | undefined>();
@@ -64,6 +85,8 @@ export function App({ dir, runner = execRunner }: { dir: string; runner?: Runner
   const [prLoading, setPrLoading] = useState(false);
   const [status, setStatusState] = useState<Status | undefined>();
   const [now, setNow] = useState(() => Date.now());
+  const [procs, setProcs] = useState<Section<Processes, ProcessesError> | undefined>();
+  const [showProcs, setShowProcs] = useState(false);
 
   const alive = useRef(true);
   const latestGit = useRef<GitInfo | undefined>(undefined);
@@ -129,20 +152,64 @@ export function App({ dir, runner = execRunner }: { dir: string; runner?: Runner
     }
   }, [runner]);
 
+  /**
+   * Single-flight like the git refresh: never two reads at once, and any
+   * number of requests during a read become one more read, of the newest
+   * git snapshot. Kept out of `GitInfo` so the 5 s git poll never waits on
+   * `ps` and `lsof`.
+   */
+  const procsRun = useRef<Promise<void> | undefined>(undefined);
+  const procsAgain = useRef(false);
+  const refreshProcs = useCallback((): Promise<void> => {
+    // No git snapshot yet (the 10 s poll can fire before a slow first read): nothing to attribute to.
+    // Returning here, not inside `run`, matters: a `run` that returns before its first await would clear
+    // `procsRun` in its `finally` before the assignment below, leaving a settled promise that blocks every later read.
+    // The first read starts once the worktrees are known (the effect on `worktreesKey`).
+    if (!latestGit.current) return Promise.resolve();
+    if (procsRun.current) {
+      procsAgain.current = true;
+      return procsRun.current;
+    }
+    const run = async (): Promise<void> => {
+      try {
+        do {
+          procsAgain.current = false;
+          const info = latestGit.current;
+          if (!info) return;
+          let result: Section<Processes, ProcessesError>;
+          try {
+            result = await readProcesses(info, runner);
+          } catch (e) {
+            // The reader turns failures into section errors; reaching here is a bug, shown in the section.
+            result = { ok: false, error: { kind: 'other', message: (e as Error).message } };
+          }
+          if (!alive.current) return;
+          setProcs(result);
+        } while (procsAgain.current);
+      } finally {
+        procsRun.current = undefined;
+      }
+    };
+    procsRun.current = run();
+    return procsRun.current;
+  }, [readProcesses, runner]);
+
   useEffect(() => {
     alive.current = true;
     void refreshGit();
     const poll = setInterval(() => void refreshGit(), POLL_MS);
     const prPoll = setInterval(() => void refreshPr(), PR_POLL_MS);
+    const procsPoll = setInterval(() => void refreshProcs(), PROCS_POLL_MS);
     const clock = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => {
       alive.current = false;
       clearInterval(poll);
       clearInterval(prPoll);
+      clearInterval(procsPoll);
       clearInterval(clock);
       clearTimeout(statusTimer.current);
     };
-  }, [refreshGit, refreshPr]);
+  }, [refreshGit, refreshPr, refreshProcs]);
 
   // Re-watch when the repository's git dirs change (a `git init` in the directory, a worktree moved).
   const repo = git?.repo.ok ? git.repo.data : undefined;
@@ -161,6 +228,12 @@ export function App({ dir, runner = execRunner }: { dir: string; runner?: Runner
   useEffect(() => {
     if (branchKey !== undefined) void refreshPr();
   }, [branchKey, refreshPr]);
+
+  // Processes are matched to worktrees: read them again as soon as the set of worktrees changes (and on the first snapshot).
+  const worktreesKey = git ? worktreesKeyOf(git) : undefined;
+  useEffect(() => {
+    if (worktreesKey !== undefined) void refreshProcs();
+  }, [worktreesKey, refreshProcs]);
 
   const files: ChangedFile[] = git?.status.ok ? git.status.data.files : [];
   const cursor = resolveSelection(files, selected);
@@ -210,8 +283,12 @@ export function App({ dir, runner = execRunner }: { dir: string; runner?: Runner
     else if (key.upArrow || input === 'k') return moveSelection(files, sel, -1);
     else if (input === 'r') {
       setStatus(undefined);
-      void refreshGit().then(() => refreshPr());
-    } else if (key.return && repo) {
+      void refreshGit().then(() => {
+        void refreshPr();
+        void refreshProcs();
+      });
+    } else if (input === 'p') setShowProcs((v) => !v);
+    else if (key.return && repo) {
       const at = resolveSelection(files, sel);
       if (at !== undefined) void open(files[at]!, repo.root);
     }
@@ -222,7 +299,7 @@ export function App({ dir, runner = execRunner }: { dir: string; runner?: Runner
     let sel = selected;
     // Key repeat and `rex send jjj` deliver several characters at once: replay them one by one.
     // A carriage return in the batch (`rex send "j\r"`) is replayed as enter.
-    if (input.length > 1 && !key.ctrl && !key.meta && /^[jkrq\r]+$/.test(input)) {
+    if (input.length > 1 && !key.ctrl && !key.meta && /^[jkrpq\r]+$/.test(input)) {
       for (const ch of input) sel = onKey(ch === '\r' ? '' : ch, ch === '\r' ? { ...NO_KEY, return: true } : NO_KEY, sel);
     } else {
       sel = onKey(input, key, sel);
@@ -242,6 +319,8 @@ export function App({ dir, runner = execRunner }: { dir: string; runner?: Runner
       prLoading={prLoading}
       status={status}
       now={now}
+      processes={procs}
+      showProcesses={showProcs}
     />
   );
 }

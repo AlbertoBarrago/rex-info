@@ -2,8 +2,22 @@ import { Box, Text } from 'ink';
 import { ago, diffStat, fileLabel, KIND_MARK, safe } from '../format.js';
 import { describePrError } from '../pr.js';
 import type { GitInfo } from '../snapshot.js';
-import type { ChangedFile, PrError, PullRequest, Section } from '../types.js';
-import { baseName, budget, clock, resolveSelection, viewportStart } from './model.js';
+import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../types.js';
+import {
+  baseName,
+  budget,
+  clock,
+  countProcesses,
+  processesErrorLine,
+  endpointsLabel,
+  keyBar,
+  layoutProcesses,
+  orderWorktrees,
+  processDemand,
+  processSummary,
+  resolveSelection,
+  viewportStart,
+} from './model.js';
 
 /** The rex-scry / rex-usage palette, so the Rex panels look like one family. */
 export const COLOR = {
@@ -50,7 +64,15 @@ export interface PanelProps {
   prLoading: boolean;
   status: Status | undefined;
   now: number;
+  /** Agents and servers in the worktrees. Undefined until the first read answers: nothing is shown for them meanwhile. */
+  processes?: Section<Processes, ProcessesError>;
+  /** The `p` detail view: one row per process under its worktree. */
+  showProcesses?: boolean;
 }
+
+/** Marks for agents and servers, in the per-worktree counts and the detail rows. */
+export const PROCESS_MARK = { agent: '◆', server: '■' } as const;
+const PROCESS_COLOR = { agent: COLOR.accent2, server: COLOR.info } as const;
 
 function Heading({ title, extra }: { title: string; extra?: string }) {
   return (
@@ -287,7 +309,37 @@ function Pr({ pr, failingLimit }: { pr: Section<PullRequest, PrError> | undefine
   );
 }
 
-function Worktrees({ info, limit }: { info: GitInfo; limit: number }) {
+function ProcessRow({ proc, now }: { proc: RunningProcess; now: number }) {
+  return (
+    <Text wrap="truncate">
+      {'    '}
+      <Text color={PROCESS_COLOR[proc.kind]}>{PROCESS_MARK[proc.kind]}</Text> {safe(proc.agent ?? proc.command)}
+      <Text dimColor>
+        {proc.kind === 'server' && proc.endpoints.length ? `  ${endpointsLabel(proc.endpoints)}` : ''}
+        {`  pid ${proc.pid}`}
+        {proc.kind === 'agent' ? `  ${ago(now - proc.startedAt)}` : ''}
+      </Text>
+    </Text>
+  );
+}
+
+function Worktrees({
+  info,
+  limit,
+  processes,
+  showProcesses,
+  processRows,
+  noteRows,
+  now,
+}: {
+  info: GitInfo;
+  limit: number;
+  processes: Section<Processes, ProcessesError> | undefined;
+  showProcesses: boolean;
+  processRows: number;
+  noteRows: number;
+  now: number;
+}) {
   if (!info.worktrees.ok) {
     return (
       <Box flexDirection="column">
@@ -297,44 +349,88 @@ function Worktrees({ info, limit }: { info: GitInfo; limit: number }) {
     );
   }
   const all = info.worktrees.data;
-  // The current worktree first, so it is never the one cut off.
-  const ordered = [...all.filter((w) => w.current), ...all.filter((w) => !w.current)];
-  const shown = ordered.slice(0, all.length > limit ? Math.max(1, limit - 1) : limit);
+  const shown = orderWorktrees(all).slice(0, all.length > limit ? Math.max(1, limit - 1) : limit);
+  const list = processes?.ok ? processes.data.list : [];
+  const summary = processSummary(countProcesses(list));
+  // With the detail view off, a failed read still says why the counts are missing, in the heading: no extra row.
+  const headingNote = processes && !processes.ok && !showProcesses ? processesErrorLine(processes.error) : summary;
+  const layout = showProcesses ? layoutProcesses(list, shown, processRows) : undefined;
   return (
     <Box flexDirection="column">
-      <Heading title="WORKTREES" extra={String(all.length)} />
-      {shown.map((w) => (
-        <Box key={w.path}>
-          <Box flexShrink={0}>
-            <Text color={COLOR.accent}>{w.current ? '● ' : '  '}</Text>
-          </Box>
-          <Box flexGrow={1} flexShrink={1} minWidth={1}>
-            <Text wrap="truncate" bold={w.current}>
-              {safe(baseName(w.path))}
-              <Text dimColor> {safe(w.branch ?? (w.bare ? 'bare' : `detached ${w.head?.slice(0, 7) ?? ''}`))}</Text>
-            </Text>
-          </Box>
-          {w.locked || w.prunable ? (
-            <Box flexShrink={0}>
-              <Text color={COLOR.warn}> {[w.locked ? 'locked' : '', w.prunable ? 'prunable' : ''].filter(Boolean).join(' ')}</Text>
+      <Heading title="WORKTREES" extra={headingNote ? `${all.length} · ${headingNote}` : String(all.length)} />
+      {shown.map((w) => {
+        const counts = countProcesses(list.filter((p) => p.worktree === w.path));
+        const flags = [w.locked ? 'locked' : '', w.prunable ? 'prunable' : ''].filter(Boolean).join(' ');
+        return (
+          <Box key={w.path} flexDirection="column">
+            <Box>
+              <Box flexShrink={0}>
+                <Text color={COLOR.accent}>{w.current ? '● ' : '  '}</Text>
+              </Box>
+              <Box flexGrow={1} flexShrink={1} minWidth={1}>
+                <Text wrap="truncate" bold={w.current}>
+                  {safe(baseName(w.path))}
+                  <Text dimColor> {safe(w.branch ?? (w.bare ? 'bare' : `detached ${w.head?.slice(0, 7) ?? ''}`))}</Text>
+                </Text>
+              </Box>
+              {flags ? (
+                <Box flexShrink={0}>
+                  <Text color={COLOR.warn}> {flags}</Text>
+                </Box>
+              ) : null}
+              {counts.agents + counts.servers > 0 ? (
+                <Box flexShrink={0}>
+                  <Text>
+                    {counts.agents > 0 ? <Text color={PROCESS_COLOR.agent}> {PROCESS_MARK.agent}{counts.agents}</Text> : null}
+                    {counts.servers > 0 ? <Text color={PROCESS_COLOR.server}> {PROCESS_MARK.server}{counts.servers}</Text> : null}
+                  </Text>
+                </Box>
+              ) : null}
             </Box>
-          ) : null}
-        </Box>
-      ))}
+            {(layout?.byWorktree.get(w.path) ?? []).map((p) => (
+              <ProcessRow key={`${p.pid}:${p.startedAt}`} proc={p} now={now} />
+            ))}
+          </Box>
+        );
+      })}
       {all.length > shown.length ? <Text dimColor>… {all.length - shown.length} more</Text> : null}
+      {layout && layout.hidden > 0 && processRows > 0 ? <Text dimColor>{`    +${layout.hidden} more`}</Text> : null}
+      {showProcesses && processes && noteRows > 0 ? <ProcessNote processes={processes} /> : null}
     </Box>
   );
 }
 
-function KeyBar({ status }: { status: Status | undefined }) {
+/** The one line about the processes section itself in the detail view: its error, a partial read, or nothing running. */
+function ProcessNote({ processes }: { processes: Section<Processes, ProcessesError> }) {
+  const text = !processes.ok
+    ? processesErrorLine(processes.error)
+    : processes.data.partial
+      ? '(some processes not readable)'
+      : processes.data.list.length === 0
+        ? 'no agents or servers running'
+        : '';
+  return text ? (
+    <Text dimColor wrap="truncate">
+      {safe(text)}
+    </Text>
+  ) : null;
+}
+
+/** `columns` is the room inside the panel's padding: the bar drops words to fit it rather than cutting a key off. */
+function KeyBar({ status, columns }: { status: Status | undefined; columns: number }) {
   return (
     <Text wrap="truncate">
       {status ? (
         <Text color={TONE[status.tone]}>{safe(status.text)}</Text>
       ) : (
         <Text dimColor>
-          <Text color={COLOR.accent}>j/k</Text> <Text color={COLOR.accent}>enter</Text> open <Text color={COLOR.accent}>r</Text> refresh{' '}
-          <Text color={COLOR.accent}>q</Text> quit
+          {keyBar(columns).map((h, i) => (
+            <Text key={h.key}>
+              {i > 0 ? ' ' : ''}
+              <Text color={COLOR.accent}>{h.key}</Text>
+              {h.label ? ` ${h.label}` : ''}
+            </Text>
+          ))}
         </Text>
       )}
     </Text>
@@ -346,8 +442,8 @@ function KeyBar({ status }: { status: Status | undefined }) {
  * with `renderToString`. Sections stack top to bottom; each one shows its
  * own error instead of disappearing.
  */
-export function Panel({ info, pr, selected, width, height, refreshing, prLoading, status, now }: PanelProps) {
-  const b = budget(height, info, pr);
+export function Panel({ info, pr, selected, width, height, refreshing, prLoading, status, now, processes, showProcesses = false }: PanelProps) {
+  const b = budget(height, info, pr, processDemand(processes, showProcesses));
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={height}>
       <Header info={info} refreshing={refreshing} prLoading={prLoading} />
@@ -368,13 +464,14 @@ export function Panel({ info, pr, selected, width, height, refreshing, prLoading
             <Pr pr={pr} failingLimit={b.failing} />
           </Box>
           <Box marginTop={1}>
-            <Worktrees info={info} limit={b.worktrees} />
+            <Worktrees info={info} limit={b.worktrees} processes={processes} showProcesses={showProcesses} processRows={b.processes} noteRows={b.processNotes} now={now} />
           </Box>
         </Box>
       ) : (
         <Box flexGrow={1} />
       )}
-      <KeyBar status={status} />
+      {/* paddingX takes one column on each side. */}
+      <KeyBar status={status} columns={Math.max(0, width - 2)} />
     </Box>
   );
 }
