@@ -19,6 +19,10 @@ process.env.GIT_CEILING_DIRECTORIES = TMP;
 delete process.env.GIT_DIR;
 delete process.env.GIT_WORK_TREE;
 
+// Agent activity is read from Claude Code's config dir and rex-info's state dir: never the developer's own.
+process.env.CLAUDE_CONFIG_DIR = realpathSync.native(mkdtempSync(join(TMP, 'rex-info-claude-')));
+process.env.REX_INFO_STATE_DIR = realpathSync.native(mkdtempSync(join(TMP, 'rex-info-state-')));
+
 /** A fresh temp dir (physical path), with the given files created in it. */
 export function tempDir(files: Record<string, string> = {}): string {
   const dir = realpathSync.native(mkdtempSync(join(TMP, 'rex-info-')));

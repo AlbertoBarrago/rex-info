@@ -1,6 +1,9 @@
 import { describePrError } from './pr.js';
 import { describeProcessesError } from './procs.js';
-import type { ChangedFile, Endpoint, ProjectInfo } from './types.js';
+import type { AgentActivity, AgentTool, ChangedFile, Endpoint, ProjectInfo, Step } from './types.js';
+
+/** The mark of a step, in the text output, `rex-info steps` and the panel. */
+export const STEP_MARK: Record<Step['state'], string> = { done: '✓', active: '▸', pending: '·' };
 
 /**
  * Removes terminal control sequences and control characters. Branch names,

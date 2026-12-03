@@ -146,6 +146,68 @@ export interface RunningProcess extends ProcessIdentity {
   worktree: string;
   /** Listening TCP sockets, deduplicated; empty for an agent that does not listen. */
   endpoints: Endpoint[];
+  /**
+   * Agent processes merged into this one (a wrapper's same-name children in
+   * the same worktree). Their activity is this agent's activity: Claude
+   * Code's session file or declared steps may belong to the child.
+   */
+  merged?: ProcessIdentity[];
+  /** What an agent is doing, when anything about it could be read. Never set on a server. */
+  activity?: AgentActivity;
+}
+
+/** `done` steps are behind, one `active` step at most is in progress, `pending` ones are ahead. */
+export type StepState = 'done' | 'active' | 'pending';
+
+export interface Step {
+  text: string;
+  state: StepState;
+  /** When the step became active, milliseconds since the epoch. */
+  startedAt?: number;
+  /** When it was marked done. */
+  finishedAt?: number;
+}
+
+/**
+ * An agent's work plan. `rex-info`: declared by the agent itself with
+ * `rex-info steps`. `todo`: Claude Code's own todo list, read from its
+ * transcript, used only when the agent declared nothing.
+ */
+export interface AgentSteps {
+  source: 'rex-info' | 'todo';
+  items: Step[];
+  /** Last change, milliseconds since the epoch. */
+  updatedAt: number;
+}
+
+/** The tool call an agent made last. */
+export interface AgentTool {
+  /** Tool name as the agent calls it (`Bash`, `Edit`, ...). */
+  name: string;
+  /** A short hint of what it acts on: a command's description, a file name, a pattern. */
+  detail?: string;
+  /** When the call was made, milliseconds since the epoch. */
+  at: number;
+  /** No result recorded for it yet. */
+  running: boolean;
+}
+
+/**
+ * What an agent is doing. Best effort: every field is optional, because
+ * each comes from a different file and only Claude Code writes the session
+ * ones (`status`, `title`, `prompt`, `tool`).
+ */
+export interface AgentActivity {
+  /** `busy` while it works, `idle` while it waits for the user (Claude Code's own words). */
+  status?: string;
+  /** The session's title, as Claude Code names it. */
+  title?: string;
+  /** The user's last prompt. */
+  prompt?: string;
+  tool?: AgentTool;
+  steps?: AgentSteps;
+  /** Why some of the activity could not be read (a file present but unreadable or malformed). */
+  error?: string;
 }
 
 export interface Processes {
