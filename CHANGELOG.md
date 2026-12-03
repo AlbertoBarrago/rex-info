@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Agents section in the panel: under the worktrees, in the rows the lists leave empty (at least 4 kept when there is an agent to show), each agent with its session title, status (`busy`/`idle`), age, last prompt, the steps it is working through (`✓` done, `▸` in progress with its time, `·` ahead) and the tool it is running. Done steps fold into one line and steps ahead are cut to `+N more` when the pane is short.
+- `rex-info steps plan|add|next|done|clear|show [--pid PID] [--json]`: an agent declares its work steps; the command finds the agent it runs under by walking up its process ancestry, and stores them in `~/.local/state/rex-info/steps` (or `$XDG_STATE_HOME`, `$REX_INFO_STATE_DIR`). The panel watches that directory, so a new step shows at once.
+- For Claude Code, the activity is also read from its own files: `~/.claude/sessions/<pid>.json` (status, checked against the process start time) and the tail of the session transcript (title, last prompt, last tool call and whether it is still running, the TodoWrite list when no steps were declared).
+- `status` and `status --json` carry the same data as an optional `activity` on agent processes (schema 1 still holds: the field is additive).
+- The agent skill tells agents how to report their steps.
+
 ## [0.1.0] - 2026-12-02
 
 First release on npm.

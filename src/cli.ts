@@ -7,6 +7,7 @@ import { formatJson, formatText, safe } from './format.js';
 import { anchorBlock, rexDo } from './rex.js';
 import { installSkill, readSkill } from './skill.js';
 import { snapshot } from './snapshot.js';
+import { runSteps } from './stepsCmd.js';
 
 /** sysexits(3) usage error, as rex-nvim and rex-scry use it. */
 const EX_USAGE = 64;
@@ -21,6 +22,11 @@ Usage:
                   [--no-pr]                skip the gh call (offline, scripts)
   rex-info show [-C DIR] [--block ID]      show the panel beside this Rex pane (no focus change; no-op if shown)
   rex-info hide [--block ID]               hide the panel of this Rex pane's window
+  rex-info steps plan STEP...              (agents) declare the work plan; the first step starts
+  rex-info steps add STEP...               (agents) append steps
+  rex-info steps next [STEP]               (agents) close the step in progress, start the next
+  rex-info steps done | clear | show       (agents) finish all, forget the plan, print it
+                  [--pid PID] [--json]     the agent to act for (default: the agent this runs under)
   rex-info skill install [--dir DIR]       install the agent skill (default ~/.claude/skills)
   rex-info skill show                      print the agent skill
   rex-info doctor                          check the setup
@@ -114,6 +120,22 @@ async function cmdSkill(args: string[]): Promise<number> {
   throw new UsageError('usage: rex-info skill install [--dir DIR] | skill show');
 }
 
+async function cmdSteps(args: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({ args, options: { pid: { type: 'string' }, json: { type: 'boolean' } }, allowPositionals: true, strict: true });
+  const [action, ...texts] = positionals;
+  const pidText = nonEmpty(values.pid, '--pid');
+  if (pidText !== undefined && !/^[1-9]\d*$/.test(pidText)) throw new UsageError('--pid needs a process id');
+  const known = ['plan', 'add', 'next', 'done', 'clear', 'show'] as const;
+  if (!known.includes(action as (typeof known)[number])) throw new UsageError('usage: rex-info steps plan|add|next|done|clear|show [STEP...] [--pid PID] [--json]');
+  const kind = action as (typeof known)[number];
+  if ((kind === 'done' || kind === 'clear' || kind === 'show') && texts.length) throw new UsageError(`steps ${kind} takes no text`);
+  if (kind === 'next' && texts.length > 1) throw new UsageError('steps next takes one step at most (quote it)');
+  const out = await runSteps({ action: kind, texts, ...(pidText ? { pid: Number(pidText) } : {}) });
+  process.stdout.write(values.json ? `${JSON.stringify(out, null, 2)}\n` : out.text);
+  if (out.warning) process.stderr.write(`rex-info: ${safe(out.warning)}\n`);
+  return 0;
+}
+
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   ignoreEpipe();
@@ -129,6 +151,8 @@ export async function main(argv: string[]): Promise<number> {
         return await cmdHide(rest);
       case 'skill':
         return await cmdSkill(rest);
+      case 'steps':
+        return await cmdSteps(rest);
       case 'doctor':
         if (rest.length) throw new UsageError('doctor takes no arguments');
         return doctor();

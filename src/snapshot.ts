@@ -1,3 +1,4 @@
+import { withActivity, type ActivityOptions } from './activity.js';
 import { execRunner, type Runner } from './exec.js';
 import { findRepo, readCommits, readStatus, readWorktrees } from './git.js';
 import { readPr } from './pr.js';
@@ -46,20 +47,23 @@ export async function prSnapshot(info: GitInfo, runner: Runner = execRunner): Pr
  * its worktrees. Local but slower than git (a few subprocesses over every
  * process of the machine), so the panel reads it on its own schedule.
  */
-export async function processesSnapshot(info: GitInfo, runner: Runner = execRunner): Promise<Section<Processes, ProcessesError>> {
+export async function processesSnapshot(info: GitInfo, runner: Runner = execRunner, activity: ActivityOptions = {}): Promise<Section<Processes, ProcessesError>> {
   if (!info.worktrees.ok) return { ok: false, error: { kind: 'other', message: info.worktrees.error } };
   try {
-    return await readProcesses(info.worktrees.data, runner);
+    const procs = await readProcesses(info.worktrees.data, runner);
+    if (!procs.ok) return procs;
+    // Each agent's activity carries its own errors: a broken session file never fails the section.
+    return { ok: true, data: { ...procs.data, list: await withActivity(procs.data.list, activity) } };
   } catch (e) {
     return { ok: false, error: { kind: 'other', message: (e as Error).message } };
   }
 }
 
 /** The whole snapshot, as `rex-info status` prints it. */
-export async function snapshot(dir: string, opts: { runner?: Runner; pr?: boolean; now?: () => number } = {}): Promise<ProjectInfo> {
+export async function snapshot(dir: string, opts: { runner?: Runner; pr?: boolean; now?: () => number; activity?: ActivityOptions } = {}): Promise<ProjectInfo> {
   const runner = opts.runner ?? execRunner;
   const info = await gitSnapshot(dir, runner, opts.now);
   const skipped: Section<PullRequest, PrError> = { ok: false, error: { kind: 'other', message: 'skipped (--no-pr)' } };
-  const [pr, processes] = await Promise.all([opts.pr === false ? skipped : prSnapshot(info, runner), processesSnapshot(info, runner)]);
+  const [pr, processes] = await Promise.all([opts.pr === false ? skipped : prSnapshot(info, runner), processesSnapshot(info, runner, opts.activity)]);
   return { ...info, pr, processes };
 }

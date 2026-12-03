@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { sep } from 'node:path';
 import { execRunner, type ExecResult, type Runner } from './exec.js';
 import { physical } from './git.js';
-import type { AgentName, Endpoint, Processes, ProcessesError, RunningProcess, Section, Worktree } from './types.js';
+import type { AgentName, Endpoint, ProcessIdentity, Processes, ProcessesError, RunningProcess, Section, Worktree } from './types.js';
 
 /** Executable basenames recognized as coding agents. */
 export const AGENT_NAMES: readonly AgentName[] = ['claude', 'codex', 'opencode'];
@@ -43,6 +43,22 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 
 /** pid, ppid, uid, then `lstart` in the C locale (`Wed Dec  2 17:07:01 2026`), then comm, which may contain spaces. */
 const PS_ROW = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+[A-Z][a-z]{2}\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})\s+(.+?)\s*$/;
+
+const LSTART = /^[A-Z][a-z]{2}\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(\d{4})$/;
+
+/**
+ * `Wed Dec  2 17:07:01 2026` (`ps -o lstart` in the C locale) as
+ * milliseconds since the epoch, in local time (`ps`) or UTC; undefined when
+ * it is not one. Claude Code stores its own start time in this format, in UTC.
+ */
+export function parseLstart(text: string, utc = false): number | undefined {
+  const m = LSTART.exec(text.trim());
+  if (!m) return undefined;
+  const month = MONTHS.indexOf(m[1]!);
+  if (month === -1) return undefined;
+  const parts = [Number(m[6]), month, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])] as const;
+  return utc ? Date.UTC(...parts) : new Date(...parts).getTime();
+}
 
 /** Parses `ps` output; rows that do not match the format (none expected) are skipped. */
 export function parsePs(text: string): PsRow[] {
@@ -191,7 +207,7 @@ export function lsofAnswered(r: ExecResult): boolean {
     .every((l) => l === '' || /^lsof: WARNING\b/.test(l) || /^Output information may be incomplete\.?$/.test(l) || /^assuming "dev=/.test(l));
 }
 
-type Outcome<T> = { ok: true; value: T } | { ok: false; error: ProcessesError };
+export type Outcome<T> = { ok: true; value: T } | { ok: false; error: ProcessesError };
 
 function firstLine(text: string): string {
   return text.trim().split('\n')[0] ?? '';
@@ -215,7 +231,8 @@ async function lsof(runner: Runner, program: { path?: string }, args: string[]):
   return { ok: false, error: { kind: 'lsof-missing' } };
 }
 
-async function ps(runner: Runner): Promise<Outcome<PsRow[]>> {
+/** Every process, as `ps` reports it. Shared with `rex-info steps`, which walks up from itself to its agent. */
+export async function readPs(runner: Runner): Promise<Outcome<PsRow[]>> {
   const r = await runner('ps', ['-axo', 'pid=,ppid=,uid=,lstart=,comm='], { cwd: '/', timeout: PROCS_TIMEOUT_MS, env: procsEnv() });
   if (r.error?.code === 'ENOENT') return { ok: false, error: { kind: 'ps-missing' } };
   if (r.error || r.code !== 0) return { ok: false, error: { kind: 'other', message: `ps: ${r.error ? r.error.message : firstLine(r.stderr) || `exited with ${r.code}`}` } };
@@ -265,7 +282,7 @@ export function attribute(cwd: string, worktrees: Array<{ physical: string; path
   return best?.path;
 }
 
-function isAgent(name: string): name is AgentName {
+export function isAgent(name: string): name is AgentName {
   return (AGENT_NAMES as readonly string[]).includes(name);
 }
 
@@ -297,7 +314,7 @@ export async function readProcesses(worktrees: Worktree[], runner: Runner = exec
 
   const program: { path?: string } = {};
   // -a: without it lsof ORs the selectors and lists every user's TCP files.
-  const [rows, listening] = await Promise.all([ps(runner), lsof(runner, program, ['-nP', '-a', '-u', String(uid), '-iTCP', '-sTCP:LISTEN', '-Fpn0'])]);
+  const [rows, listening] = await Promise.all([readPs(runner), lsof(runner, program, ['-nP', '-a', '-u', String(uid), '-iTCP', '-sTCP:LISTEN', '-Fpn0'])]);
   if (!rows.ok) return { ok: false, error: rows.error };
   if (!listening.ok) return { ok: false, error: listening.error };
   const listeners = parseListeners(listening.value);
@@ -340,18 +357,19 @@ export async function readProcesses(worktrees: Worktree[], runner: Runner = exec
     }
     return top;
   };
-  const kept = new Map<number, { row: PsRow; endpoints: Endpoint[] }>();
+  const kept = new Map<number, { row: PsRow; endpoints: Endpoint[]; merged: ProcessIdentity[] }>();
   for (const pid of pids) {
     const row = candidates.get(pid)!;
     const top = isAgent(row.command) ? ownerOf(row) : row;
-    const entry = kept.get(top.pid) ?? { row: top, endpoints: [] };
+    const entry = kept.get(top.pid) ?? { row: top, endpoints: [], merged: [] };
+    if (top.pid !== pid) entry.merged.push({ pid, startedAt: row.startedAt });
     for (const e of listeners.get(pid) ?? []) if (!entry.endpoints.some((x) => x.address === e.address && x.port === e.port)) entry.endpoints.push(e);
     kept.set(top.pid, entry);
   }
 
   let partial = false;
   const list: RunningProcess[] = [];
-  for (const [pid, { row, endpoints }] of kept) {
+  for (const [pid, { row, endpoints, merged }] of kept) {
     const at = located.get(pid);
     if (at === undefined) {
       partial = true;
@@ -368,6 +386,7 @@ export async function readProcesses(worktrees: Worktree[], runner: Runner = exec
       cwd,
       worktree,
       endpoints,
+      ...(merged.length ? { merged } : {}),
     });
   }
   list.sort(compareProcesses);
