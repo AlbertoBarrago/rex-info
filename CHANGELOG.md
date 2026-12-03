@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
+What each agent is doing, in the panel.
+
 ### Added
 
 - Agents section in the panel: under the worktrees, in the rows the lists leave empty (at least 4 kept when there is an agent to show), each agent with its session title, status (`busy`/`idle`), age, last prompt, the steps it is working through (`✓` done, `▸` in progress with its time, `·` ahead) and the tool it is running. Done steps fold into one line and steps ahead are cut to `+N more` when the pane is short.
