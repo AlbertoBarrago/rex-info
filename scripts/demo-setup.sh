@@ -8,8 +8,17 @@
 # bare "origin", a linked worktree, a fake `gh` that answers from a fixture
 # (nothing reaches GitHub), and fake agents (copies of /bin/sleep named
 # `claude` and `codex`) plus one node TCP listener, so the processes section
-# has rows to show. Git identity is set per repository only, never globally.
+# has rows to show. The agents section reads a fake Claude Code session in
+# `$tmp/claude` and steps declared with the real `rex-info steps` in
+# `$tmp/state`: the panel must run with CLAUDE_CONFIG_DIR and
+# REX_INFO_STATE_DIR pointing there (demo.tape does). Needs `npm run build`.
+# Git identity is set per repository only, never globally.
 set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+CLI="$ROOT/dist/cli.js"
+# Seconds after `start` when the claude agent moves to its next step, so the recording shows a step change live.
+ADVANCE_AFTER=20
 
 # Long enough for a recording, short enough that a crashed run cleans itself up.
 LIFETIME=900
@@ -269,10 +278,13 @@ EOF
     if [ "$(uname)" = Darwin ]; then codesign -s - -f "$bin/$agent" 2>/dev/null; fi
   done
   : > "$tmp/pids"
+  local claude_pid codex_pid
   (cd "$repo/src" && exec "$bin/claude" "$LIFETIME") </dev/null >/dev/null 2>&1 &
-  echo $! >> "$tmp/pids"
+  claude_pid=$!
+  echo "$claude_pid" >> "$tmp/pids"
   (cd "$hotfix" && exec "$bin/codex" "$LIFETIME") </dev/null >/dev/null 2>&1 &
-  echo $! >> "$tmp/pids"
+  codex_pid=$!
+  echo "$codex_pid" >> "$tmp/pids"
   # A dev server: 5173 when free, else any port.
   (cd "$repo" && exec node -e "
     const net = require('node:net');
@@ -286,7 +298,38 @@ EOF
   ") </dev/null >/dev/null 2>&1 &
   echo $! >> "$tmp/pids"
 
+  agents "$tmp" "$repo/src" "$claude_pid" "$codex_pid"
   echo "$tmp"
+}
+
+# agents <tmp> <claude cwd> <claude pid> <codex pid>: what the agents section shows.
+agents() {
+  local tmp=$1 cwd=$2 claude_pid=$3 codex_pid=$4
+  local claude="$1/claude" state="$1/state" started at project
+  # Claude Code's session file, with the start time as `ps -o lstart` prints it: the panel matches it to the process.
+  started=$(LC_ALL=C ps -o lstart= -p "$claude_pid" | sed 's/^ *//')
+  mkdir -p "$claude/sessions"
+  printf '{"pid":%s,"sessionId":"demo-session","cwd":"%s","procStart":"%s","status":"busy"}\n' "$claude_pid" "$cwd" "$started" > "$claude/sessions/$claude_pid.json"
+  # Its transcript: a title, the last prompt and a tool call still running (no result yet).
+  project="$claude/projects/${cwd//[^A-Za-z0-9]/-}"
+  at=$(node -e 'console.log(new Date(Date.now() - 20000).toISOString())')
+  mkdir -p "$project"
+  {
+    echo '{"type":"ai-title","aiTitle":"Rate limit the links API"}'
+    echo '{"type":"last-prompt","lastPrompt":"wire the limiter into the router and test the 429 path"}'
+    printf '{"type":"assistant","timestamp":"%s","message":{"content":[{"type":"tool_use","id":"toolu_demo","name":"Bash","input":{"command":"npm test","description":"Run the limiter tests"}}]}}\n' "$at"
+  } > "$project/demo-session.jsonl"
+  # Steps through the real command, for each agent by pid.
+  REX_INFO_STATE_DIR="$state" node "$CLI" steps plan 'Add the limiter' 'Wire it into the router' 'Test the 429 path' --pid "$claude_pid" >/dev/null
+  REX_INFO_STATE_DIR="$state" node "$CLI" steps next --pid "$claude_pid" >/dev/null
+  REX_INFO_STATE_DIR="$state" node "$CLI" steps plan 'Reproduce the redirect loop' 'Fix the redirect' --pid "$codex_pid" >/dev/null
+  # Later the claude agent moves on: a node timer, stopped by cleanup like the other node process.
+  (REX_INFO_STATE_DIR="$state" exec node -e "
+    setTimeout(() => {
+      require('node:child_process').execFileSync(process.execPath, [process.argv[1], 'steps', 'next', '--pid', process.argv[2]], { stdio: 'ignore' });
+    }, $ADVANCE_AFTER * 1000);
+  " "$CLI" "$claude_pid") </dev/null >/dev/null 2>&1 &
+  echo $! >> "$tmp/pids"
 }
 
 cleanup() {
