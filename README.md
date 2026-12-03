@@ -6,9 +6,9 @@
 ![Node](https://img.shields.io/badge/node-%3E%3D22-8787ff.svg)
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff5fd7.svg)](LICENSE)
 
-<img src="demo/rex-info.gif" alt="rex-info demo: a side panel showing a feature branch one commit ahead of its upstream, changed files with line counts and a moving selection, the branch's commits since origin/main, an open pull request with passed, failing and pending checks, and two worktrees whose Claude Code and Codex agents and dev server are listed after pressing p" width="440">
+<img src="demo/rex-info.gif" alt="rex-info demo: a side panel showing a feature branch one commit ahead of its upstream, changed files with line counts and a moving selection, the branch's commits since origin/main, an open pull request with passed, failing and pending checks, two worktrees whose Claude Code and Codex agents and dev server are listed after pressing p, and an agents section where the Claude Code agent's session title, last prompt, running tool and work steps show, one step moving to the next live" width="440">
 
-A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with a key. It sits beside the focused pane and shows that pane's repository: the git status with per-file line counts, the branch's commits since its base, its pull request with check results, the repository's worktrees, and the coding agents and dev servers running in them. It follows the repository live, and `enter` on a changed file opens it in Neovim.
+A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with a key. It sits beside the focused pane and shows that pane's repository: the git status with per-file line counts, the branch's commits since its base, its pull request with check results, the repository's worktrees, the coding agents and dev servers running in them, and what each agent is doing: its task, the steps it is working through and the tool it is running. It follows the repository live, and `enter` on a changed file opens it in Neovim.
 
 ```text
  rex-info                      12:25:00
@@ -32,10 +32,18 @@ A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with 
  ● rex-info feat/v1-panel        ◆1 ■1
    hotfix fix/crash               locked
 
+ AGENTS 1
+ ◆ claude Agent panel       busy 25m
+   › show what the agent is doing
+   ✓ read the code
+   ▸ write the reader             4m
+   · test
+   └ Bash: npm test               12s
+
  j/k enter open r refresh p q quit
 ```
 
-It runs locally and never changes your repository: every git command is a read (`status`, `diff --numstat`, `log`, `worktree list`), the processes come from `ps` and `lsof`, which only read, and the only network call is `gh pr view`. Its only runtime dependencies are Ink and React.
+It runs locally and never changes your repository: every git command is a read (`status`, `diff --numstat`, `log`, `worktree list`), the processes come from `ps` and `lsof`, which only read, the agents' activity from files they write, and the only network call is `gh pr view`. Its only runtime dependencies are Ink and React.
 
 ## Install
 
@@ -94,6 +102,9 @@ rex-info status [-C DIR] [--json]     # one snapshot of the same data
 rex-info status --no-pr               # without the gh call (offline, scripts)
 rex-info show [-C DIR] [--block ID]   # show the panel beside this Rex pane (no focus change; no-op if shown)
 rex-info hide [--block ID]            # hide it
+rex-info steps plan STEP...           # (agents) declare the work steps; the first one starts
+rex-info steps next [STEP]            # (agents) close the step in progress, start the next
+rex-info steps add STEP... | done | clear | show [--pid PID] [--json]
 rex-info skill install [--dir DIR]    # install the agent skill (default $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills)
 rex-info skill show                   # print the agent skill
 rex-info doctor
@@ -125,11 +136,30 @@ rex-info --help | --version
 - **Worktrees**: every worktree of the repository, the current one marked `●`, with `locked` and `prunable` flags. The heading counts the coding agents (`claude`, `codex`, `opencode`) and servers (processes listening on TCP) of yours whose working directory is inside a worktree, for example `WORKTREES 3 · 2 agents · 1 server`, and each worktree row ends with its own counts: `◆` agents, `■` servers (`◆2 ■1`). With `p`, each process gets a row under its worktree: `◆ claude  pid 1234  2h` (how long it has been running) or `■ node  :3000 :3001  pid 1235` (its ports: `:3000` when it listens on every address or on localhost, `192.168.1.5:3000` when only on that address). At most 6 such rows, the last one `+N more` when they do not fit. If `lsof` or `ps` is missing or the read fails, the detail view says so in one dim line (the heading does with `p` off), and `(some processes not readable)` means the list may miss some. The key bar shortens its labels in a narrow pane (`p procs`, then keys only).
 - **Processes**: your coding agents (`claude`, `codex`, `opencode`) and your processes listening on a TCP port, whose working directory is inside one of the worktrees, grouped by worktree: agents with pid and age, servers with their addresses (`*:3000`, `127.0.0.1:5173`, `[::1]:8080`) and pid. Read with `ps` and `lsof` (on macOS lsof lives in `/usr/sbin`, which is also tried when it is not on `PATH`). Agents are recognized by executable name only, so one started as `node .../cli.js` is not seen. A process whose directory could not be read is left out and the section says the list may be partial.
 
+- **Agents**: what each agent of the repository is doing, in the rows the lists above leave empty (at least 4 are kept for it when the lists are long; the section is hidden when no agent has anything to show). One row per agent: name, worktree when it is not the current one, session title (or last prompt), `busy`/`idle` and how long it has been running. Under it, the last prompt (`›`), its steps (`✓` done, `▸` in progress with how long, `·` ahead; done steps fold into `✓ N done` and steps ahead into `+N more` when they do not fit), and while it works, the tool it is running (`└ Bash: npm test`). Agents at work come first.
+  - **Steps** come from `rex-info steps` (any agent: see below), else from Claude Code's own todo list.
+  - **Status, title, prompt and tool** come from Claude Code's files, read only: `~/.claude/sessions/<pid>.json` (or under `$CLAUDE_CONFIG_DIR`), ignored when its start time does not match the process (a pid reused), and the last 256 KB of the session's transcript. These files are Claude Code's own, not a public format: when they change, the rows go away, the panel does not break. Codex and opencode show only their declared steps.
+
 Each section fails on its own: a broken gh or worktree list shows its error in place and leaves the others alone.
 
 ### Refresh
 
-The panel watches the repository's git directories (HEAD, the index, refs; for a linked worktree both its own git dir and the shared one) and refreshes 300 ms after git stops writing. It also polls every 5 seconds, because editing a file in the working tree changes nothing under `.git`. The PR is fetched once a minute, on `r`, and whenever the branch changes. Processes are read every 10 seconds, on `r`, and whenever a worktree is added or removed.
+The panel watches the repository's git directories (HEAD, the index, refs; for a linked worktree both its own git dir and the shared one) and refreshes 300 ms after git stops writing. It also polls every 5 seconds, because editing a file in the working tree changes nothing under `.git`. The PR is fetched once a minute, on `r`, and whenever the branch changes. Processes, with the agents' activity, are read every 10 seconds, on `r`, whenever a worktree is added or removed, and 300 ms after `rex-info steps` writes.
+
+### Agent steps
+
+An agent declares the phases of its task, and the panel shows where it is:
+
+```sh
+rex-info steps plan "Create the form" "Fill in the data" "Test"   # the first step starts
+rex-info steps next                                              # done with it, the next one starts
+rex-info steps next "Fix the failing test"                       # with nothing pending, a new step
+rex-info steps add "Update the docs"
+rex-info steps done                                              # everything done
+rex-info steps clear | show [--json]
+```
+
+The command walks up its own process ancestry to the nearest `claude`, `codex` or `opencode` process, so an agent runs it from its shell with no ids; `--pid PID` names the agent instead. Steps are stored per agent instance (pid and start time) in `$REX_INFO_STATE_DIR/steps` (an absolute path), else `$XDG_STATE_HOME/rex-info/steps`, else `~/.local/state/rex-info/steps`, never in the repository: a private directory, files written atomically, calls for one agent serialized (parallel calls all land), and removed once the agent has exited. It prints the steps back. To have agents use it, the skill (below) explains it; a line in your agent's instructions (`CLAUDE.md`, `AGENTS.md`) makes it a habit.
 
 ### Scripts and agents
 
@@ -154,7 +184,7 @@ The panel watches the repository's git directories (HEAD, the index, refs; for a
 }
 ```
 
-`upstream.ahead` and `upstream.behind` are `null` when unknown, and `status.data.countsError` explains missing line counts. `pr.error.kind` is `gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github` or `other` (with `message`). `processes.error.kind` is `lsof-missing`, `ps-missing` or `other` (with `message`); `processes.data.partial` is true when some working directory could not be read. `worktree` is spelled as in the worktrees section, `cwd` is the physical path.
+`upstream.ahead` and `upstream.behind` are `null` when unknown, and `status.data.countsError` explains missing line counts. `pr.error.kind` is `gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github` or `other` (with `message`). `processes.error.kind` is `lsof-missing`, `ps-missing` or `other` (with `message`); `processes.data.partial` is true when some working directory could not be read. An agent may carry `activity`: `status`, `title`, `prompt`, `tool` (`name`, `detail`, `at`, `running`), `steps` (`source` `rex-info` or `todo`, `items` of `text`, `state` `done`/`active`/`pending`, `startedAt`, `finishedAt`, and `updatedAt`) and `error` when one of its files could not be read; every field is optional. `worktree` is spelled as in the worktrees section, `cwd` is the physical path.
 
 ### Agent skill
 
@@ -172,7 +202,8 @@ rex-info skill install
 
 - Every program (git, gh, rex-nvim, `$EDITOR`) is started with an argument list, never a shell string, and with a timeout.
 - `enter` opens only a regular file that resolves inside the repository after symlinks, so a tracked symlink out of the project is refused. rex-nvim gets a `rex-nvim://open/...` link, so a file named like `a.ts:4` cannot be confused with another one.
-- Branch names, commit subjects, file names and PR titles are shown with control characters removed.
+- Branch names, commit subjects, file names, PR titles and agent prompts, titles and steps are shown with control characters removed.
+- Claude Code's session files and transcripts are only read, and only their tail. `rex-info steps` writes only to its own state directory, with mode `0600`.
 - git runs with `GIT_OPTIONAL_LOCKS=0`, so the panel never writes the index, even to refresh its stat data.
 
 ## Docs

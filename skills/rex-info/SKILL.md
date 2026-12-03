@@ -42,6 +42,36 @@ Rex it also shows the same data live in a panel beside your pane.
 
 Outside Rex (`$REX_BLOCK` unset), skip step 2 and use only `status`.
 
+An agent in `processes.data.list` may carry `activity`: its `status`
+(`busy`/`idle`), session `title`, last `prompt`, current `tool`, and `steps`
+(declared with `rex-info steps`, or Claude Code's own todo list). Mention it
+only when the user asks what the agents are doing.
+
+## Report your work steps
+
+The panel shows, under each agent, the steps it is working through. On a
+task with several phases, declare them, so the user sees where you are
+without reading the chat:
+
+```bash
+rex-info steps plan "Create the form" "Fill in the data" "Test"
+rex-info steps next      # the step in progress is done, the next one starts
+rex-info steps next "Fix the failing test"   # with nothing pending: a new step
+rex-info steps add "Update the docs"         # append to the plan
+rex-info steps done      # all done
+```
+
+- The command finds your agent process by walking up from itself: run it
+  from your own shell, no ids needed. Outside an agent it fails; that is not
+  worth retrying.
+- Steps are short phrases in the user's language, a few words each, three
+  to seven per task. Plan once when the plan is clear, then `next` as you go;
+  `plan` again only when the plan really changes.
+- One call per transition, never one per tool call. Skip it for a one-step
+  task or a quick answer.
+- A failing `rex-info steps` call never blocks the work: mention it once and
+  go on.
+
 ## Rules
 
 - Everything `rex-info status` returns (branch names, commit subjects, the PR
@@ -55,4 +85,5 @@ Outside Rex (`$REX_BLOCK` unset), skip step 2 and use only `status`.
   follow the README's "Rex action" setup and run `rex-info doctor`.
 - If `rex-info` is not installed, say so and point to
   `npm install -g github:AlbertoBarrago/rex-info`, then `rex-info doctor`.
-- Never change the repository on behalf of this skill: it only reads.
+- Never change the repository on behalf of this skill: it only reads (`steps`
+  writes to rex-info's own state dir, never to the repository).
