@@ -1,5 +1,5 @@
 import { Box, Text } from 'ink';
-import { ago, diffStat, fileLabel, KIND_MARK, safe } from '../format.js';
+import { ago, diffStat, fileLabel, KIND_MARK, oneLine, safe, toolLabel } from '../format.js';
 import { describePrError } from '../pr.js';
 import type { GitInfo } from '../snapshot.js';
 import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../types.js';
@@ -15,7 +15,10 @@ import {
   orderWorktrees,
   processDemand,
   processSummary,
+  agentsDemand,
+  layoutAgents,
   resolveSelection,
+  type AgentRow,
   viewportStart,
 } from './model.js';
 
@@ -400,6 +403,104 @@ function Worktrees({
   );
 }
 
+const STEP_STYLE = {
+  done: { mark: '✓', color: COLOR.ok },
+  active: { mark: '▸', color: COLOR.accent2 },
+  pending: { mark: '·', color: 'gray' },
+} as const;
+
+/** `text` cut to `max` characters, the last one an ellipsis when cut. */
+function clip(text: string, max: number): string {
+  return [...text].length > max ? `${[...text].slice(0, max - 1).join('')}…` : text;
+}
+
+/** A row with a fixed indent and mark, a text that truncates, and an optional age on the right. */
+function AgentLine({ mark, markColor, text, dim, bold, right }: { mark: string; markColor?: string; text: string; dim?: boolean; bold?: boolean; right?: string }) {
+  return (
+    <Box>
+      <Box flexShrink={0}>
+        <Text color={markColor} dimColor={!markColor}>{`  ${mark} `}</Text>
+      </Box>
+      <Box flexGrow={1} flexShrink={1} minWidth={1}>
+        <Text wrap="truncate" dimColor={dim} bold={bold}>
+          {safe(oneLine(text))}
+        </Text>
+      </Box>
+      {right ? (
+        <Box flexShrink={0}>
+          <Text dimColor> {right}</Text>
+        </Box>
+      ) : null}
+    </Box>
+  );
+}
+
+function AgentRowView({ row, now, current }: { row: AgentRow; now: number; current: string | undefined }) {
+  switch (row.kind) {
+    case 'agent': {
+      const p = row.proc;
+      const a = p.activity;
+      const busy = a?.status === 'busy';
+      // Both sit in fixed-width boxes: capped, so a long worktree name or an odd status never crowds out the title.
+      const where = p.worktree !== current ? clip(baseName(p.worktree), 16) : '';
+      const status = a?.status ? clip(oneLine(a.status), 10) : '';
+      return (
+        <Box>
+          <Box flexShrink={0}>
+            <Text>
+              <Text color={PROCESS_COLOR.agent}>{PROCESS_MARK.agent}</Text> {safe(p.agent ?? p.command)}
+              {where ? <Text dimColor> {safe(where)}</Text> : null}{' '}
+            </Text>
+          </Box>
+          <Box flexGrow={1} flexShrink={1} minWidth={1}>
+            <Text wrap="truncate">{safe(oneLine(a?.title ?? a?.prompt ?? ''))}</Text>
+          </Box>
+          <Box flexShrink={0}>
+            <Text>
+              {status ? <Text color={busy ? COLOR.warn : undefined} dimColor={!busy}> {safe(status)}</Text> : null}
+              <Text dimColor> {ago(now - p.startedAt)}</Text>
+            </Text>
+          </Box>
+        </Box>
+      );
+    }
+    case 'prompt':
+      return <AgentLine mark="›" text={row.text} dim />;
+    case 'step': {
+      const st = STEP_STYLE[row.step.state];
+      const took = row.step.state === 'active' && row.step.startedAt !== undefined ? ago(now - row.step.startedAt) : undefined;
+      return <AgentLine mark={st.mark} markColor={st.color} text={row.step.text} dim={row.step.state !== 'active'} bold={row.step.state === 'active'} right={took} />;
+    }
+    case 'stepsDone':
+      return <AgentLine mark="✓" markColor={COLOR.ok} text={`${row.count} done`} dim />;
+    case 'stepsMore':
+      return <AgentLine mark="·" text={`+${row.count} more`} dim />;
+    case 'tool':
+      return <AgentLine mark="└" markColor={COLOR.info} text={toolLabel(row.tool)} dim={!row.tool.running} right={ago(now - row.tool.at)} />;
+    case 'error':
+      return <AgentLine mark="!" markColor={COLOR.warn} text={row.text} dim />;
+    case 'more':
+      return <Text dimColor>{`  +${row.count} more`}</Text>;
+  }
+}
+
+/** What each agent is doing: title, steps in progress, current tool. Drawn only in rows the budget gives it. */
+function Agents({ info, processes, rows, now }: { info: GitInfo; processes: Section<Processes, ProcessesError> | undefined; rows: number; now: number }) {
+  if (rows <= 0 || !processes?.ok) return null;
+  const layout = layoutAgents(processes.data.list, rows);
+  if (layout.length === 0) return null;
+  const current = info.worktrees.ok ? info.worktrees.data.find((w) => w.current)?.path : undefined;
+  const count = layout.filter((r) => r.kind === 'agent').length;
+  return (
+    <Box marginTop={1} flexDirection="column">
+      <Heading title="AGENTS" extra={String(count)} />
+      {layout.map((row, i) => (
+        <AgentRowView key={i} row={row} now={now} current={current} />
+      ))}
+    </Box>
+  );
+}
+
 /** The one line about the processes section itself in the detail view: its error, a partial read, or nothing running. */
 function ProcessNote({ processes }: { processes: Section<Processes, ProcessesError> }) {
   const text = !processes.ok
@@ -443,7 +544,7 @@ function KeyBar({ status, columns }: { status: Status | undefined; columns: numb
  * own error instead of disappearing.
  */
 export function Panel({ info, pr, selected, width, height, refreshing, prLoading, status, now, processes, showProcesses = false }: PanelProps) {
-  const b = budget(height, info, pr, processDemand(processes, showProcesses));
+  const b = budget(height, info, pr, processDemand(processes, showProcesses), agentsDemand(processes));
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={height}>
       <Header info={info} refreshing={refreshing} prLoading={prLoading} />
@@ -466,6 +567,7 @@ export function Panel({ info, pr, selected, width, height, refreshing, prLoading
           <Box marginTop={1}>
             <Worktrees info={info} limit={b.worktrees} processes={processes} showProcesses={showProcesses} processRows={b.processes} noteRows={b.processNotes} now={now} />
           </Box>
+          <Agents info={info} processes={processes} rows={b.agents} now={now} />
         </Box>
       ) : (
         <Box flexGrow={1} />

@@ -3,10 +3,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { execRunner, type Runner } from '../exec.js';
 import { editorOf, openWithEditor, openWithRexNvim, rexNvimBin, validateTarget } from '../open.js';
 import { gitSnapshot, prSnapshot, processesSnapshot, type GitInfo } from '../snapshot.js';
+import { stepsDir } from '../steps.js';
 import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, Section } from '../types.js';
 import { moveSelection, resolveSelection } from './model.js';
 import { Panel, type Status } from './Panel.js';
-import { watchRepo } from './watch.js';
+import { watchRepo, watchSteps } from './watch.js';
 
 /**
  * Safety-net poll. It runs even while the watcher works: edits to files in
@@ -72,9 +73,11 @@ export interface AppProps {
   runner?: Runner;
   /** Replaces the processes reader in tests, to hold or count its reads. */
   readProcesses?: ProcessesReader;
+  /** Replaces the watched steps directory in tests. The processes reader resolves `stepsDir()` itself. */
+  stepsDir?: string;
 }
 
-export function App({ dir, runner = execRunner, readProcesses = processesSnapshot }: AppProps) {
+export function App({ dir, runner = execRunner, readProcesses = processesSnapshot, stepsDir: stepsOverride }: AppProps) {
   const { exit, suspendTerminal } = useApp();
   const { columns: width, rows: height } = useWindowSize();
   const [git, setGit] = useState<GitInfo | undefined>();
@@ -222,6 +225,22 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
     return () => w.close();
     // watchKey stands for `repo`, which is a new object on every refresh.
   }, [watchKey, refreshGit, setStatus]);
+
+  // A step declared with `rex-info steps` shows at once: the processes read also reads the steps.
+  useEffect(() => {
+    let steps: string;
+    try {
+      steps = stepsOverride ?? stepsDir();
+    } catch (e) {
+      // A relative REX_INFO_STATE_DIR: the readers report it per agent too.
+      setStatus({ text: `steps: ${(e as Error).message}`, tone: 'warn' });
+      return;
+    }
+    const warn = (message: string): void => setStatus({ text: `cannot watch steps: ${message}`, tone: 'warn' });
+    const w = watchSteps(steps, () => void refreshProcs(), warn);
+    if (w.error) warn(w.error);
+    return () => w.close();
+  }, [stepsOverride, refreshProcs, setStatus]);
 
   // The PR belongs to the branch: fetch it again on every switch (and on the first snapshot).
   const branchKey = git ? branchKeyOf(git) : undefined;

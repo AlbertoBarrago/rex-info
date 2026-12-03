@@ -1,5 +1,5 @@
 import type { GitInfo } from '../snapshot.js';
-import type { ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Worktree } from '../types.js';
+import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Worktree } from '../types.js';
 
 /**
  * The path the cursor is on. The cursor is anchored to the path, not the
@@ -41,6 +41,8 @@ export interface Budget {
   processes: number;
   /** Lines about the processes section itself (error, partial read, none running). Always 0 with the detail view off. */
   processNotes: number;
+  /** Rows of the agents section, its heading and gap not included. 0 hides the section. */
+  agents: number;
 }
 
 /** Rows outside the lists: header (2) and its margin, four section headings, three gaps, the key bar. */
@@ -52,6 +54,14 @@ export const MAX_COMMITS = 10;
 export const MAX_PROCESS_ROWS = 6;
 /** The changed files never get fewer rows than this, whatever the process rows ask for. */
 const MIN_FILE_ROWS = 3;
+/**
+ * Rows the agents section keeps even when the lists above could use them:
+ * enough for an agent, its step in progress and its current tool. The rest
+ * of what it asks for comes only from rows nothing else needs.
+ */
+export const MIN_AGENT_ROWS = 4;
+/** The agents section's heading and the gap above it. */
+const AGENT_CHROME_ROWS = 2;
 
 /** What the process detail view adds to the worktree area, before the budget caps it. */
 export function processDemand(procs: Section<Processes, ProcessesError> | undefined, show: boolean): { rows: number; notes: number } {
@@ -74,6 +84,7 @@ export function budget(
   info: GitInfo | undefined,
   pr: Section<PullRequest, PrError> | undefined,
   procs: { rows: number; notes: number } = { rows: 0, notes: 0 },
+  agentDemand = 0,
 ): Budget {
   const files = info?.status.ok ? info.status.data.files.length : 0;
   const commits = info?.commits.ok ? info.commits.data.commits.length : 0;
@@ -90,12 +101,21 @@ export function budget(
   const spare = Math.max(0, before - MIN_FILE_ROWS - Math.min(commits, 2));
   const processNotes = Math.min(procs.notes, spare);
   const processes = Math.min(procs.rows, MAX_PROCESS_ROWS, spare - processNotes);
-  const free = before - processNotes - processes;
+  // The agents section shows only with room for its heading, its gap and at least one row.
+  const agentSpare = spare - processNotes - processes - AGENT_CHROME_ROWS;
+  const reserved = agentDemand > 0 && agentSpare >= 1 ? Math.min(agentDemand, MIN_AGENT_ROWS, agentSpare) : 0;
+  const free = before - processNotes - processes - (reserved > 0 ? reserved + AGENT_CHROME_ROWS : 0);
   const commitShare = Math.min(commits, MAX_COMMITS, Math.max(2, Math.floor(free * 0.35)));
   // Files first, but never below 3 rows; commits take whatever the files leave.
   const fileRows = Math.min(Math.max(files, 1), Math.max(MIN_FILE_ROWS, free - commitShare));
   const commitRows = Math.min(commits, MAX_COMMITS, Math.max(1, free - fileRows));
-  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes };
+  // What no list wants (the empty space under short lists) goes to the agents, up to what they ask for.
+  // An empty or failed commit list still draws one line ("no commits yet", the error).
+  const left = Math.max(0, free - fileRows - Math.max(1, commitRows));
+  let agents = reserved;
+  if (reserved > 0) agents += Math.min(left, agentDemand - reserved);
+  else if (agentDemand > 0 && left > AGENT_CHROME_ROWS) agents = Math.min(agentDemand, left - AGENT_CHROME_ROWS);
+  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents };
 }
 
 /** `12:03:44` in local time. */
@@ -218,4 +238,125 @@ export function processesErrorLine(e: ProcessesError): string {
     case 'other':
       return `processes: ${e.message}`;
   }
+}
+
+/** One row of the agents section. */
+export type AgentRow =
+  | { kind: 'agent'; proc: RunningProcess }
+  | { kind: 'prompt'; text: string }
+  | { kind: 'step'; step: Step }
+  /** Done steps folded into one line. */
+  | { kind: 'stepsDone'; count: number }
+  /** Steps ahead that did not fit. */
+  | { kind: 'stepsMore'; count: number }
+  | { kind: 'tool'; tool: AgentTool }
+  | { kind: 'error'; text: string }
+  /** Agents that did not fit. */
+  | { kind: 'more'; count: number };
+
+/** Agents with something to show, the ones at work first, then in the reader's order. */
+export function activeAgents(list: readonly RunningProcess[]): RunningProcess[] {
+  const shown = list.filter((p) => p.kind === 'agent' && p.activity);
+  const working = (p: RunningProcess): boolean => p.activity?.status === 'busy' || p.activity?.tool?.running === true || p.activity?.steps?.items.some((s) => s.state === 'active') === true;
+  return [...shown.filter(working), ...shown.filter((p) => !working(p))];
+}
+
+/** The tool row is shown only while the agent works: an idle agent's last call is history. */
+function liveTool(p: RunningProcess): AgentTool | undefined {
+  const a = p.activity;
+  if (!a?.tool) return undefined;
+  return a.tool.running || a.status === 'busy' ? a.tool : undefined;
+}
+
+/** The prompt gets its own row only when the agent row shows the title instead. */
+function promptRow(p: RunningProcess): string | undefined {
+  return p.activity?.title && p.activity.prompt ? p.activity.prompt : undefined;
+}
+
+/** Every row one agent would use with unlimited room. */
+export function agentRowDemand(p: RunningProcess): number {
+  const a = p.activity;
+  if (!a) return 0;
+  return 1 + (promptRow(p) ? 1 : 0) + (a.steps?.items.length ?? 0) + (liveTool(p) ? 1 : 0) + (a.error ? 1 : 0);
+}
+
+/** Rows the agents section asks the budget for. */
+export function agentsDemand(procs: Section<Processes, ProcessesError> | undefined): number {
+  if (!procs?.ok) return 0;
+  return activeAgents(procs.data.list).reduce((n, p) => n + agentRowDemand(p), 0);
+}
+
+/**
+ * Fits a step list in at most `rows` rows: done steps fold into one
+ * `✓ N done` line, then the step in progress and the ones ahead, with a
+ * `+N more` line when they do not all fit. The step in progress always
+ * shows; the done line is the first to go when rows are short.
+ */
+export function fitSteps(items: readonly Step[], rows: number): AgentRow[] {
+  if (rows <= 0 || items.length === 0) return [];
+  const step = (s: Step): AgentRow => ({ kind: 'step', step: s });
+  if (items.length <= rows) return items.map(step);
+  // Steps are done in order, so the open ones (in progress, ahead) are the tail; the first of them is current.
+  const open = items.filter((s) => s.state !== 'done');
+  const done = items.length - open.length;
+  if (open.length === 0) return [{ kind: 'stepsDone', count: done }];
+  const current = open.find((s) => s.state === 'active') ?? open[0]!;
+  const rest = open.filter((s) => s !== current);
+  if (rows === 1) return [step(current)];
+  // Room for the done line, the current step and at least a `+N more` line when steps are left out.
+  const withDone = done > 0 && (rest.length === 0 || rows >= 3) && rows >= 2;
+  const room = rows - (withDone ? 1 : 0) - 1;
+  const head: AgentRow[] = withDone ? [{ kind: 'stepsDone', count: done }] : [];
+  if (rest.length <= room) return [...head, step(current), ...rest.map(step)];
+  const shown = room - 1;
+  return [...head, step(current), ...rest.slice(0, shown).map(step), { kind: 'stepsMore', count: rest.length - shown }];
+}
+
+/**
+ * One agent's rows in `rows` (at least 1): the agent itself, then, by
+ * priority, its current tool, its steps, its prompt and an error, drawn in
+ * the order agent, prompt, steps, tool, error.
+ */
+export function agentRows(p: RunningProcess, rows: number): AgentRow[] {
+  const a = p.activity;
+  let left = rows - 1;
+  const tool = liveTool(p);
+  const showTool = tool !== undefined && left > 0;
+  if (showTool) left--;
+  const steps = fitSteps(a?.steps?.items ?? [], left);
+  left -= steps.length;
+  const prompt = promptRow(p);
+  const showPrompt = prompt !== undefined && left > 0;
+  if (showPrompt) left--;
+  const showError = a?.error !== undefined && left > 0;
+  return [
+    { kind: 'agent', proc: p },
+    ...(showPrompt ? [{ kind: 'prompt', text: prompt } as AgentRow] : []),
+    ...steps,
+    ...(showTool ? [{ kind: 'tool', tool } as AgentRow] : []),
+    ...(showError ? [{ kind: 'error', text: a!.error! } as AgentRow] : []),
+  ];
+}
+
+/**
+ * The agents section in `rows`: every agent gets its own row first (with a
+ * `+N more` line when even that does not fit), then the rows left go to the
+ * agents in order, each up to what it asks for.
+ */
+export function layoutAgents(list: readonly RunningProcess[], rows: number): AgentRow[] {
+  const agents = activeAgents(list);
+  if (rows <= 0 || agents.length === 0) return [];
+  if (agents.length > rows) {
+    const fit = rows - 1;
+    return [...agents.slice(0, fit).map((proc): AgentRow => ({ kind: 'agent', proc })), { kind: 'more', count: agents.length - fit }];
+  }
+  let extra = rows - agents.length;
+  const out: AgentRow[] = [];
+  for (const p of agents) {
+    const own = agentRows(p, 1 + Math.min(extra, agentRowDemand(p) - 1));
+    // Charged for what it drew: folded steps can leave rows for the next agent.
+    extra -= own.length - 1;
+    out.push(...own);
+  }
+  return out;
 }

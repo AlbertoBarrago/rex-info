@@ -139,8 +139,10 @@ export function formatText(info: ProjectInfo, now = Date.now()): string {
       line(`  ${wt}`);
       for (const p of list.filter((x) => x.worktree === wt)) {
         const where = p.endpoints.length ? `  ${p.endpoints.map(formatEndpoint).join(', ')}` : '';
-        if (p.kind === 'agent') line(`    agent   ${p.command}  pid ${p.pid}  ${ago(now - p.startedAt)}${where}`);
-        else line(`    server  ${p.command}${where}  pid ${p.pid}`);
+        if (p.kind === 'agent') {
+          line(`    agent   ${p.command}  pid ${p.pid}  ${ago(now - p.startedAt)}${where}`);
+          if (p.activity) for (const l of activityLines(p.activity, now)) line(`            ${l}`);
+        } else line(`    server  ${p.command}${where}  pid ${p.pid}`);
       }
     }
     if (partial) line('  (partial: some working directories could not be read)');
@@ -148,6 +150,34 @@ export function formatText(info: ProjectInfo, now = Date.now()): string {
     line(`PROCESSES error: ${describeProcessesError(info.processes.error)}`);
   }
   return `${out.join('\n')}\n`;
+}
+
+/** An agent's activity as indented text lines, for `rex-info status`. */
+export function activityLines(a: AgentActivity, now: number): string[] {
+  const out: string[] = [];
+  const head = [a.status, a.title].filter(Boolean).join(' · ');
+  if (head) out.push(head);
+  if (a.prompt) out.push(`prompt: ${oneLine(a.prompt)}`);
+  if (a.steps) {
+    out.push(`steps${a.steps.source === 'todo' ? ' (Claude todo list)' : ''}:`);
+    for (const s of a.steps.items) {
+      const took = s.state === 'active' && s.startedAt !== undefined ? `  (${ago(now - s.startedAt)})` : '';
+      out.push(`  ${STEP_MARK[s.state]} ${oneLine(s.text)}${took}`);
+    }
+  }
+  if (a.tool) out.push(`tool: ${toolLabel(a.tool)}  (${a.tool.running ? 'running, ' : ''}${ago(now - a.tool.at)})`);
+  if (a.error) out.push(`(activity: ${a.error})`);
+  return out;
+}
+
+/** `Bash: run the tests`, or the bare tool name. */
+export function toolLabel(t: AgentTool): string {
+  return t.detail ? `${t.name}: ${oneLine(t.detail)}` : t.name;
+}
+
+/** Multi-line text (a prompt, a command) on one line. */
+export function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 /** `status --json`: the snapshot as is, stable key order, two-space indent. */

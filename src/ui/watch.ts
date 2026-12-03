@@ -1,4 +1,4 @@
-import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import type { RepoPaths } from '../types.js';
 
@@ -49,6 +49,41 @@ export function watchRepo(repo: RepoPaths, onChange: () => void, debounceMs = DE
     close() {
       clearTimeout(timer);
       for (const w of watchers) w.close();
+    },
+  };
+}
+
+/**
+ * Watches the directory `rex-info steps` writes to, so a step an agent
+ * declares shows at once instead of at the next processes poll. The
+ * directory is created when missing (it is rex-info's own state dir): a
+ * watcher cannot wait for it to appear. Without a watcher the poll still
+ * picks the steps up, so a failure only comes back as a reason.
+ */
+export function watchSteps(dir: string, onChange: () => void, onError: (message: string) => void, debounceMs = DEBOUNCE_MS): { error?: string; close(): void } {
+  let timer: NodeJS.Timeout | undefined;
+  let w: FSWatcher | undefined;
+  try {
+    // Private like the writer makes it (ensureStepsDir); an existing directory keeps its mode.
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    w = watch(dir, { persistent: false }, (_event, name) => {
+      // writeStepsFile renames a `.tmp` into place (the rename reports the final name too), under a `.lock`.
+      if (typeof name === 'string' && (name.endsWith('.tmp') || name.endsWith('.lock'))) return;
+      clearTimeout(timer);
+      timer = setTimeout(onChange, debounceMs);
+    });
+    // The directory went away (deleted under a running panel): stop watching and say so; the processes poll carries on.
+    w.on('error', (e) => {
+      w?.close();
+      onError(`${dir}: ${e.message}`);
+    });
+  } catch (e) {
+    return { error: `${dir}: ${(e as Error).message}`, close() {} };
+  }
+  return {
+    close() {
+      clearTimeout(timer);
+      w?.close();
     },
   };
 }
