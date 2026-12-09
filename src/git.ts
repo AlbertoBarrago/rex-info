@@ -308,3 +308,34 @@ export function parseWorktrees(text: string, currentRoot: string): Worktree[] {
 export async function readWorktrees(repo: RepoPaths, runner: Runner = execRunner): Promise<Worktree[]> {
   return parseWorktrees(await gitOut(runner, repo.root, ['worktree', 'list', '--porcelain', '-z']), repo.root);
 }
+
+/** More than this many files and the finder lists only the first ones (git's order), and says so. */
+export const MAX_PROJECT_FILES = 100_000;
+
+/** The repository's files a person may want to open. */
+export interface ProjectFiles {
+  /** Paths relative to the root, as git prints them, in its order, each once. */
+  paths: string[];
+  /** More files exist than `MAX_PROJECT_FILES`. */
+  truncated: boolean;
+}
+
+/**
+ * Tracked files plus untracked ones that are not ignored
+ * (`ls-files -co --exclude-standard`), as the finder and `rex-info open`
+ * offer them. A conflicted path is listed once per stage by git, so paths are
+ * deduplicated here (`--deduplicate` needs git 2.31). A tracked file deleted
+ * from the working tree is still listed; opening it reports it as deleted.
+ */
+export async function readProjectFiles(root: string, runner: Runner = execRunner, max = MAX_PROJECT_FILES): Promise<ProjectFiles> {
+  const out = await gitOut(runner, root, ['ls-files', '-co', '--exclude-standard', '-z']);
+  const seen = new Set<string>();
+  for (const p of out.split('\0')) {
+    if (!p) continue;
+    seen.add(p);
+    if (seen.size > max) break;
+  }
+  const paths = [...seen];
+  const truncated = paths.length > max;
+  return { paths: truncated ? paths.slice(0, max) : paths, truncated };
+}

@@ -18,13 +18,18 @@ import type { AgentName, ProcessIdentity, Step } from './types.js';
  * spec says.
  */
 export function stepsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return join(stateDir(env), 'steps');
+}
+
+/** rex-info's own state directory, which holds `steps` and `prefs`: see `stepsDir` for the rules. */
+export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
   if (env.REX_INFO_STATE_DIR) {
     if (!isAbsolute(env.REX_INFO_STATE_DIR)) throw new Error(`REX_INFO_STATE_DIR must be an absolute path: ${env.REX_INFO_STATE_DIR}`);
-    return join(env.REX_INFO_STATE_DIR, 'steps');
+    return env.REX_INFO_STATE_DIR;
   }
   const xdg = env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : undefined;
   const state = xdg ?? join(env.HOME || homedir(), '.local', 'state');
-  return join(state, 'rex-info', 'steps');
+  return join(state, 'rex-info');
 }
 
 /**

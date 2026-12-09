@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `/` in the panel: a fuzzy finder over the repository's files (tracked, plus untracked ones that are not ignored). Type to filter, `↑`/`↓` to move, `enter` to open, `esc` to go back.
+- `o` in the panel cycles the opener (rex-nvim, an editor or IDE launcher found in `PATH` such as `code`, `cursor`, `zed`, `subl`, `idea`, then `$VISUAL`/`$EDITOR`) and saves the choice in `<state dir>/prefs/opener`, so the next panel and `rex-info open` start with it. Apps with their own window start detached; terminal editors take the panel's terminal as before.
+- `REX_INFO_OPENER` names the opener (`rex-nvim`, or a command such as `code -r`) and comes before the saved choice.
+- `rex-info open [-C DIR] [--with CMD] [--list] QUERY`: opens the repository file that best matches `QUERY`, or prints the best matches.
+- `doctor` reports which opener files open with, and a `REX_INFO_OPENER` or saved choice that does not work.
+
 ## [0.2.0] - 2026-12-03
 
 What each agent is doing, in the panel.

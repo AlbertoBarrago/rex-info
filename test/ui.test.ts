@@ -331,8 +331,8 @@ describe('panel processes', () => {
   });
 
   it('fits the key bar to the pane, dropping words before keys', () => {
-    assert.match(render({ width: 80 }), /j\/k enter open r refresh p processes q quit/);
-    assert.match(render({ width: 40 }), /j\/k enter open r refresh p q quit/);
+    assert.match(render({ width: 80 }), /j\/k enter open \/ find o ide r refresh p processes q quit/);
+    assert.match(render({ width: 40 }), /j\/k enter open \/ find o r p q quit/);
     for (const width of [20, 30, 40, 60, 80]) {
       const bar = plain(render({ width })).filter((l) => /quit|j\/k/.test(l)).at(-1)!;
       assert.ok([...bar].length <= width, `key bar too wide at ${width}: ${bar}`);
@@ -399,10 +399,12 @@ describe('process model', () => {
   });
 
   it('picks the most verbose key bar that fits', () => {
-    assert.equal(keyBarText(keyBar(80)), 'j/k enter open r refresh p processes q quit');
-    assert.equal(keyBarText(keyBar(39)), 'j/k enter open r refresh p procs q quit');
-    assert.equal(keyBarText(keyBar(38)), 'j/k enter open r refresh p q quit');
-    assert.equal(keyBarText(keyBar(20)), 'j/k enter r p q');
-    assert.equal(keyBarText(keyBar(5)), 'j/k enter r p q');
+    assert.equal(keyBarText(keyBar(80)), 'j/k enter open / find o ide r refresh p processes q quit');
+    assert.equal(keyBarText(keyBar(56)), 'j/k enter open / find o ide r refresh p processes q quit');
+    assert.equal(keyBarText(keyBar(55)), 'j/k enter open / find o ide r refresh p procs q quit');
+    assert.equal(keyBarText(keyBar(51)), 'j/k enter open / find o r refresh p q quit');
+    assert.equal(keyBarText(keyBar(41)), 'j/k enter open / find o r p q quit');
+    assert.equal(keyBarText(keyBar(20)), 'j/k enter / o r p q');
+    assert.equal(keyBarText(keyBar(5)), 'j/k enter / o r p q');
   });
 });

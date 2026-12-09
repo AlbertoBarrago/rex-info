@@ -209,10 +209,11 @@ export interface KeyHint {
 
 /** Key bars from most to least verbose; `keyBar` takes the first that fits. */
 const KEY_BARS: readonly (readonly KeyHint[])[] = [
-  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: 'r', label: 'refresh' }, { key: 'p', label: 'processes' }, { key: 'q', label: 'quit' }],
-  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: 'r', label: 'refresh' }, { key: 'p', label: 'procs' }, { key: 'q', label: 'quit' }],
-  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: 'r', label: 'refresh' }, { key: 'p' }, { key: 'q', label: 'quit' }],
-  [{ key: 'j/k' }, { key: 'enter' }, { key: 'r' }, { key: 'p' }, { key: 'q' }],
+  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: '/', label: 'find' }, { key: 'o', label: 'ide' }, { key: 'r', label: 'refresh' }, { key: 'p', label: 'processes' }, { key: 'q', label: 'quit' }],
+  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: '/', label: 'find' }, { key: 'o', label: 'ide' }, { key: 'r', label: 'refresh' }, { key: 'p', label: 'procs' }, { key: 'q', label: 'quit' }],
+  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: '/', label: 'find' }, { key: 'o' }, { key: 'r', label: 'refresh' }, { key: 'p' }, { key: 'q', label: 'quit' }],
+  [{ key: 'j/k' }, { key: 'enter', label: 'open' }, { key: '/', label: 'find' }, { key: 'o' }, { key: 'r' }, { key: 'p' }, { key: 'q', label: 'quit' }],
+  [{ key: 'j/k' }, { key: 'enter' }, { key: '/' }, { key: 'o' }, { key: 'r' }, { key: 'p' }, { key: 'q' }],
 ];
 
 /** The plain text of a key bar, as it takes up columns. */

@@ -1,10 +1,15 @@
 import { type Key, useApp, useInput, useWindowSize } from 'ink';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { execRunner, type Runner } from '../exec.js';
-import { editorOf, openWithEditor, openWithRexNvim, rexNvimBin, validateTarget } from '../open.js';
+import { rankPaths } from '../fuzzy.js';
+import { readProjectFiles } from '../git.js';
+import { openerCandidates, openFile, validateTarget } from '../open.js';
+import { readSavedOpener, saveOpener } from '../openerStore.js';
 import { gitSnapshot, prSnapshot, processesSnapshot, type GitInfo } from '../snapshot.js';
 import { stepsDir } from '../steps.js';
 import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, Section } from '../types.js';
+import { Finder } from './Finder.js';
+import { finderKey, type FinderState } from './finderModel.js';
 import { moveSelection, resolveSelection } from './model.js';
 import { Panel, type Status } from './Panel.js';
 import { watchRepo, watchSteps } from './watch.js';
@@ -65,6 +70,15 @@ function worktreesKeyOf(info: GitInfo): string {
   return info.worktrees.ok ? info.worktrees.data.map((w) => w.path).sort().join('\0') : '';
 }
 
+/** The openers, the saved choice among them (read before the first frame), and why it was refused, if it was. */
+function initialOpeners(): { openers: ReturnType<typeof openerCandidates>; warning?: Status } {
+  try {
+    return { openers: openerCandidates(process.env, readSavedOpener()) };
+  } catch (e) {
+    return { openers: openerCandidates(), warning: { text: `saved opener ignored: ${(e as Error).message}`, tone: 'warn' } };
+  }
+}
+
 export type ProcessesReader = (info: GitInfo, runner: Runner) => Promise<Section<Processes, ProcessesError>>;
 
 export interface AppProps {
@@ -90,6 +104,14 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
   const [now, setNow] = useState(() => Date.now());
   const [procs, setProcs] = useState<Section<Processes, ProcessesError> | undefined>();
   const [showProcs, setShowProcs] = useState(false);
+  const [finder, setFinder] = useState<FinderState | undefined>();
+  /** `o` cycles through them and saves its choice, which leads them at the next start (D15). */
+  const [openerInit] = useState(initialOpeners);
+  const openers = openerInit.openers;
+  const [openerAt, setOpenerAt] = useState(0);
+  /** The current index without waiting for a render: a batch `oo` must move twice. */
+  const openerAtNow = useRef(0);
+  const opener = openers[openerAt];
 
   const alive = useRef(true);
   const latestGit = useRef<GitInfo | undefined>(undefined);
@@ -214,6 +236,14 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
     };
   }, [refreshGit, refreshPr, refreshProcs]);
 
+  // A saved opener that was refused is said once, at start.
+  useEffect(() => {
+    if (openerInit.warning) setStatus(openerInit.warning);
+  }, [openerInit, setStatus]);
+
+  /** Saves run one after the other, so the file ends with the last choice even when `o` is pressed fast. */
+  const saving = useRef<Promise<void>>(Promise.resolve());
+
   // Re-watch when the repository's git dirs change (a `git init` in the directory, a worktree moved).
   const repo = git?.repo.ok ? git.repo.data : undefined;
   const watchKey = repo ? `${repo.gitDir}\0${repo.commonDir}` : '';
@@ -258,37 +288,68 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
   const cursor = resolveSelection(files, selected);
   const current = cursor === undefined ? undefined : files[cursor];
 
-  const open = async (file: ChangedFile, root: string): Promise<void> => {
+  /** Opens a path from `git status` or the finder with the chosen opener, after checking it stays inside the repository. */
+  const open = async (path: string, root: string): Promise<void> => {
     let real: string;
     try {
-      real = validateTarget(file.path, root);
+      real = validateTarget(path, root);
     } catch (e) {
       setStatus({ text: (e as Error).message, tone: 'error' });
       return;
     }
-    const rexNvim = rexNvimBin();
-    if (rexNvim) {
-      try {
-        await openWithRexNvim(rexNvim, real);
-        setStatus({ text: `opened ${file.path}`, tone: 'ok' });
-      } catch (e) {
-        setStatus({ text: `${(e as Error).message}: ${real}`, tone: 'warn' });
-      }
+    if (!opener) {
+      setStatus({ text: `no rex-nvim, IDE or $EDITOR found: ${real}`, tone: 'warn' });
       return;
     }
-    const editor = editorOf();
-    if (!editor) {
-      setStatus({ text: `no rex-nvim or $EDITOR: ${real}`, tone: 'warn' });
-      return;
-    }
-    // The editor needs the terminal: Ink hands it over and redraws when it exits.
+    let terminal = false;
     try {
-      await suspendTerminal(() => openWithEditor(editor, real));
-      setStatus(undefined);
+      // A terminal editor needs the terminal: Ink hands it over and redraws when it exits.
+      await openFile(opener, real, (run) => {
+        terminal = true;
+        return suspendTerminal(run);
+      });
+      setStatus(terminal ? undefined : { text: `opened ${path} with ${opener.label}`, tone: 'ok' });
     } catch (e) {
-      setStatus({ text: (e as Error).message, tone: 'error' });
+      setStatus({ text: `${(e as Error).message}: ${real}`, tone: terminal ? 'error' : 'warn' });
     }
-    void refreshGit();
+    if (terminal) void refreshGit();
+  };
+
+  /** Opens the finder and lists the files anew: files appear and go between two uses. */
+  const finderSeq = useRef(0);
+  const startFinder = (root: string): void => {
+    const seq = ++finderSeq.current;
+    setFinder({ query: '', sel: 0 });
+    void readProjectFiles(root, runner).then(
+      (r) => alive.current && seq === finderSeq.current && setFinder((f) => f && { ...f, files: r.paths, truncated: r.truncated }),
+      (e: Error) => alive.current && seq === finderSeq.current && setFinder((f) => f && { ...f, files: [], error: `cannot list files: ${e.message}` }),
+    );
+  };
+
+  const ranked = useMemo(() => (finder?.files ? rankPaths(finder.files, finder.query) : []), [finder?.files, finder?.query]);
+
+  const onFinderKey = (input: string, key: Key): void => {
+    if (!finder) return;
+    if (key.ctrl && input === 'c') return exit();
+    const { state, action } = finderKey(finder, input, key, ranked.length);
+    if (action === 'close') {
+      finderSeq.current++;
+      setFinder(undefined);
+      return;
+    }
+    if (action === 'submit') {
+      // The query may have changed in this same batch: rank it again rather than trust `ranked`.
+      const pick = state.files ? rankPaths(state.files, state.query, state.sel + 1)[state.sel] : undefined;
+      if (!pick || !repo) {
+        setFinder(state);
+        return;
+      }
+      finderSeq.current++;
+      setFinder(undefined);
+      void open(pick.path, repo.root);
+      return;
+    }
+    setFinder(state);
   };
 
   /**
@@ -307,24 +368,44 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
         void refreshProcs();
       });
     } else if (input === 'p') setShowProcs((v) => !v);
-    else if (key.return && repo) {
+    else if (input === '/' && repo) startFinder(repo.root);
+    else if (input === 'o') {
+      const next = openers.length ? (openerAtNow.current + 1) % openers.length : 0;
+      const chosen = openers[next];
+      openerAtNow.current = next;
+      setOpenerAt(next);
+      if (!chosen) setStatus({ text: 'no rex-nvim, IDE or $EDITOR found', tone: 'warn' });
+      else {
+        setStatus({ text: `opens with ${chosen.label} (${next + 1}/${openers.length})`, tone: 'ok' });
+        saving.current = saving.current
+          .then(() => saveOpener(chosen))
+          .catch((e: Error) => {
+            if (alive.current) setStatus({ text: `opens with ${chosen.label}, not saved: ${e.message}`, tone: 'warn' });
+          });
+      }
+    } else if (key.return && repo) {
       const at = resolveSelection(files, sel);
-      if (at !== undefined) void open(files[at]!, repo.root);
+      if (at !== undefined) void open(files[at]!.path, repo.root);
     }
     return sel;
   };
 
   useInput((input, key) => {
+    if (finder) return onFinderKey(input, key);
     let sel = selected;
     // Key repeat and `rex send jjj` deliver several characters at once: replay them one by one.
     // A carriage return in the batch (`rex send "j\r"`) is replayed as enter.
-    if (input.length > 1 && !key.ctrl && !key.meta && /^[jkrpq\r]+$/.test(input)) {
+    if (input.length > 1 && !key.ctrl && !key.meta && /^[jkrpoq\r]+$/.test(input)) {
       for (const ch of input) sel = onKey(ch === '\r' ? '' : ch, ch === '\r' ? { ...NO_KEY, return: true } : NO_KEY, sel);
     } else {
       sel = onKey(input, key, sel);
     }
     if (sel !== selected) setSelected(sel);
   });
+
+  if (finder) {
+    return <Finder state={finder} results={ranked} total={ranked.length} opener={opener?.label} width={width} height={height} status={status} />;
+  }
 
   return (
     <Panel

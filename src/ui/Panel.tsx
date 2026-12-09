@@ -40,7 +40,7 @@ export interface Status {
   tone: 'ok' | 'warn' | 'error';
 }
 
-const TONE: Record<Status['tone'], string> = { ok: COLOR.ok, warn: COLOR.warn, error: COLOR.bad };
+export const TONE: Record<Status['tone'], string> = { ok: COLOR.ok, warn: COLOR.warn, error: COLOR.bad };
 
 const KIND_COLOR: Record<ChangedFile['kind'], string> = {
   modified: COLOR.warn,
@@ -77,7 +77,7 @@ export interface PanelProps {
 export const PROCESS_MARK = { agent: '◆', server: '■' } as const;
 const PROCESS_COLOR = { agent: COLOR.accent2, server: COLOR.info } as const;
 
-function Heading({ title, extra }: { title: string; extra?: string }) {
+export function Heading({ title, extra }: { title: string; extra?: string }) {
   return (
     <Text wrap="truncate">
       <Text bold color={COLOR.accent}>
@@ -88,7 +88,7 @@ function Heading({ title, extra }: { title: string; extra?: string }) {
   );
 }
 
-function ErrorLine({ text }: { text: string }) {
+export function ErrorLine({ text }: { text: string }) {
   return (
     <Text color={COLOR.bad} wrap="truncate">
       {safe(text)}

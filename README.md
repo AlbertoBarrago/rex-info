@@ -40,7 +40,7 @@ A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with 
    · test
    └ Bash: npm test               12s
 
- j/k enter open r refresh p q quit
+ j/k enter open / find o r p q quit
 ```
 
 It runs locally and never changes your repository: every git command is a read (`status`, `diff --numstat`, `log`, `worktree list`), the processes come from `ps` and `lsof`, which only read, the agents' activity from files they write, and the only network call is `gh pr view`. Its only runtime dependencies are Ink and React.
@@ -120,12 +120,36 @@ rex-info --help | --version
 | Key | Does |
 | --- | --- |
 | `j` / `k`, `↓` / `↑` | move through the changed files |
-| `enter` | open the selected file: through rex-nvim in the Neovim of your Rex session, else with `$VISUAL`/`$EDITOR` in the panel's own terminal (the panel comes back when the editor exits) |
+| `enter` | open the selected file with the current opener (see Opening files) |
+| `/` | find any file of the repository and open it (see Opening files) |
+| `o` | switch the opener to the next one found (rex-nvim, an IDE, `$EDITOR`); the status line names it |
 | `r` | refresh everything, the PR and the processes included |
 | `p` | show or hide the processes under each worktree |
 | `q` | quit (the block closes) |
 
 `REX_INFO_REX_NVIM` names the rex-nvim binary; set it to an empty value to never use rex-nvim.
+
+### Opening files
+
+Files open with an *opener*, the first of these that is found:
+
+1. `$REX_INFO_OPENER`: `rex-nvim`, or a command with arguments split on whitespace (`code`, `zed`, `cursor -r`, `nvim`), never run through a shell;
+2. the one you last chose with `o` in the panel;
+3. rex-nvim, which opens the file in the Neovim of your Rex session;
+4. an editor or IDE launcher in `PATH`: `code`, `cursor`, `windsurf`, `zed`, `subl`, `idea`, `webstorm`, `pycharm`, `goland`, `fleet`;
+5. `$VISUAL`/`$EDITOR`.
+
+In the panel, `o` cycles through every opener found, in that order, and saves the one it lands on in `<state dir>/prefs/opener` (the state directory of Agent steps, below; a private directory, the file `0600`), so the next panel and `rex-info open` start with it. The panel started with `ctrl+b i` gets Rex's environment, not your shell's: a `REX_INFO_OPENER` exported in `~/.zshrc` reaches `rex-info open` in that shell but not the panel, so `o` is the way to choose there (and a `REX_INFO_OPENER` that does reach the panel wins over the saved choice). An app with its own window (any command not known as a terminal editor) starts detached: the panel stays, and only a failure to start is reported. A terminal editor (`vi`, `vim`, `nvim`, `nano`, `hx`, `micro`, `emacs`, ...) runs in the panel's own terminal, and the panel comes back when it exits.
+
+`/` opens a finder over the repository's files: tracked ones and untracked ones that are not ignored (`git ls-files -co --exclude-standard`), listed again each time it opens, at most 100,000. Type to filter (fuzzy: the letters in order, matches in the file name, at word starts and in runs rank first; an upper-case letter makes it case-sensitive), `↑`/`↓` or `ctrl+p`/`ctrl+n` to move, `enter` to open, `ctrl+u` to clear, `esc` to go back to the panel. The heading shows how many files match and the opener. From a script, `rex send -b <panel> /`, then `rex send -b <panel> "app\r"` once the list is there, opens the best match for `app`.
+
+From a shell, `rex-info open QUERY` opens the file that best matches `QUERY` (the exact path when it names one), with `--with CMD` as the opener, else the same order as above, except that a `REX_INFO_OPENER` that does not work is an error instead of skipped. `--list` prints the 20 best matches instead, and opens nothing. No match exits 1; a terminal editor needs stdin to be a terminal.
+
+```sh
+rex-info open App.tsx                 # the best match, with the default opener
+rex-info open --with zed panel        # with Zed
+rex-info open --list test             # just print the matches
+```
 
 ### Sections
 
@@ -197,12 +221,12 @@ rex-info skill install
 
 ## Doctor
 
-`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), whether an executable lsof and `ps` are found (else the processes section stays empty), the rex CLI, whether the Rex action is installed and recent enough for `show`/`hide`, whether the agent skill is installed and up to date, and rex-nvim or the `$EDITOR` fallback. Only a missing git or an old Node make it exit 1.
+`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), whether an executable lsof and `ps` are found (else the processes section stays empty), the rex CLI, whether the Rex action is installed and recent enough for `show`/`hide`, whether the agent skill is installed and up to date, rex-nvim, whether `REX_INFO_OPENER` works, and which opener files open with (and which ones `o` switches to). Only a missing git or an old Node make it exit 1.
 
 ## Security
 
-- Every program (git, gh, rex-nvim, `$EDITOR`) is started with an argument list, never a shell string, and with a timeout.
-- `enter` opens only a regular file that resolves inside the repository after symlinks, so a tracked symlink out of the project is refused. rex-nvim gets a `rex-nvim://open/...` link, so a file named like `a.ts:4` cannot be confused with another one.
+- Every program (git, gh, rex-nvim, `$EDITOR`, the opener) is started with an argument list, never a shell string, and with a timeout (except an editor, which runs as long as you edit, and an app started detached).
+- `enter`, `/` and `rex-info open` open only a regular file that resolves inside the repository after symlinks, so a tracked symlink out of the project is refused. rex-nvim gets a `rex-nvim://open/...` link, so a file named like `a.ts:4` cannot be confused with another one.
 - Branch names, commit subjects, file names, PR titles and agent prompts, titles and steps are shown with control characters removed.
 - Claude Code's session files and transcripts are only read, and only their tail. `rex-info steps` writes only to its own state directory, with mode `0600`.
 - git runs with `GIT_OPTIONAL_LOCKS=0`, so the panel never writes the index, even to refresh its stat data.
