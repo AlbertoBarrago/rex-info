@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+Open any file of the project, in the editor of your choice.
+
 ### Added
 
 - `/` in the panel: a fuzzy finder over the repository's files (tracked, plus untracked ones that are not ignored). Type to filter, `↑`/`↓` to move, `enter` to open, `esc` to go back.
@@ -11,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `REX_INFO_OPENER` names the opener (`rex-nvim`, or a command such as `code -r`) and comes before the saved choice.
 - `rex-info open [-C DIR] [--with CMD] [--list] QUERY`: opens the repository file that best matches `QUERY`, or prints the best matches.
 - `doctor` reports which opener files open with, and a `REX_INFO_OPENER` or saved choice that does not work.
+- Subagents a Claude Code session starts (Agent tool, forks, workflow agents) show under it in the agents section, one row each (`↳ description · tool`), the ones at work first, then the ones that ended in the last minute (`✓`), at most 8; `status --json` carries them as `activity.subagents` (additive, schema 1 still holds).
 
 ## [0.2.0] - 2026-12-03
 
