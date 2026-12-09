@@ -44,7 +44,8 @@ Outside Rex (`$REX_BLOCK` unset), skip step 2 and use only `status`.
 
 An agent in `processes.data.list` may carry `activity`: its `status`
 (`busy`/`idle`), session `title`, last `prompt`, current `tool`, and `steps`
-(declared with `rex-info steps`, or Claude Code's own todo list). Mention it
+(declared with `rex-info steps`, or Claude Code's own todo list), and for
+Claude Code its `subagents` (`description`, `running`, `tool`). Mention it
 only when the user asks what the agents are doing.
 
 ## Report your work steps
