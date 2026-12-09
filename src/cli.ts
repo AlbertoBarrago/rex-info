@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { doctor } from './doctor.js';
 import { formatJson, formatText, safe } from './format.js';
 import { anchorBlock, rexDo } from './rex.js';
+import { runOpen } from './openCmd.js';
 import { installSkill, readSkill } from './skill.js';
 import { snapshot } from './snapshot.js';
 import { runSteps } from './stepsCmd.js';
@@ -22,6 +23,8 @@ Usage:
                   [--no-pr]                skip the gh call (offline, scripts)
   rex-info show [-C DIR] [--block ID]      show the panel beside this Rex pane (no focus change; no-op if shown)
   rex-info hide [--block ID]               hide the panel of this Rex pane's window
+  rex-info open [-C DIR] QUERY             open the repository file that best matches QUERY
+                [--with CMD] [--list]      the opener to use (rex-nvim, code, zed, nvim...); print matches instead
   rex-info steps plan STEP...              (agents) declare the work plan; the first step starts
   rex-info steps add STEP...               (agents) append steps
   rex-info steps next [STEP]               (agents) close the step in progress, start the next
@@ -37,8 +40,12 @@ Options:
                        for show, the directory the Rex pane reports)
   --block ID           the Rex pane to act for (default: $REX_BLOCK)
 
-Panel keys: j/k or arrows move through changed files, enter opens one
-(rex-nvim, else $VISUAL/$EDITOR), r refreshes everything, q quits.
+Panel keys: j/k or arrows move through changed files, enter opens one,
+/ finds any file of the repository, o switches the opener, r refreshes
+everything, q quits.
+
+Opener: $REX_INFO_OPENER when set (rex-nvim, or a command such as code or
+zed), else rex-nvim, else an IDE launcher found in PATH, else $VISUAL/$EDITOR.
 `;
 
 function version(): string {
@@ -104,6 +111,21 @@ async function cmdHide(args: string[]): Promise<number> {
   return 0;
 }
 
+async function cmdOpen(args: string[]): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    options: { cwd: { type: 'string', short: 'C' }, with: { type: 'string' }, list: { type: 'boolean' } },
+    allowPositionals: true,
+    strict: true,
+  });
+  const [query, ...extra] = positionals;
+  if (!query || extra.length) throw new UsageError('usage: rex-info open [-C DIR] [--with CMD] [--list] QUERY (quote a query with spaces)');
+  const opener = nonEmpty(values.with, '--with');
+  const out = await runOpen({ dir: directory(values.cwd), query, list: values.list === true, tty: process.stdin.isTTY === true, ...(opener !== undefined ? { with: opener } : {}) });
+  process.stdout.write(safe(out));
+  return 0;
+}
+
 async function cmdSkill(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({ args, options: { dir: { type: 'string' } }, allowPositionals: true, strict: true });
   const [sub, ...extra] = positionals;
@@ -149,6 +171,8 @@ export async function main(argv: string[]): Promise<number> {
         return await cmdShow(rest);
       case 'hide':
         return await cmdHide(rest);
+      case 'open':
+        return await cmdOpen(rest);
       case 'skill':
         return await cmdSkill(rest);
       case 'steps':

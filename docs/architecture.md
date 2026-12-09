@@ -29,7 +29,7 @@ agent: rex-info show/hide ──► rex do -b $REX_BLOCK rex_info_show / rex_inf
 | --- | --- | --- |
 | `src/types.ts` | `ProjectInfo`, the `Section` union, `SCHEMA_VERSION` | yes |
 | `src/exec.ts` | `Runner`: `execFile` with an argument list and a timeout, injectable | I/O |
-| `src/git.ts` | Repository paths, status, numstat, base detection, commits, worktrees; their parsers | parsers yes |
+| `src/git.ts` | Repository paths, status, numstat, base detection, commits, worktrees, project files; their parsers | parsers yes |
 | `src/pr.ts` | `gh pr view`, check summary, error classification | parsers yes |
 | `src/procs.ts` | Agents and listeners in the worktrees: `ps`, `lsof`, attribution, error classification | parsers yes |
 | `src/activity.ts` | An agent's activity: declared steps, Claude Code's session file, transcript tail and subagents | parsers yes |
@@ -37,7 +37,9 @@ agent: rex-info show/hide ──► rex do -b $REX_BLOCK rex_info_show / rex_inf
 | `src/stepsCmd.ts` | `rex-info steps`: find the agent, apply the action, write, prune | I/O |
 | `src/snapshot.ts` | Runs the readers, turns each failure into its section's error | I/O |
 | `src/format.ts` | Text and JSON output, `safe()`, relative times | yes |
-| `src/open.ts` | Path validation, rex-nvim link, `$EDITOR` command line | I/O |
+| `src/open.ts` | Path validation, openers (rex-nvim link, detached app, terminal editor), their order | I/O |
+| `src/fuzzy.ts` | Fuzzy scoring and ranking of paths | yes |
+| `src/openCmd.ts` | `rex-info open`: match a query, pick the opener, open | I/O |
 | `src/cli.ts`, `src/doctor.ts` | Commands | I/O |
 | `src/rex.ts` | `rex do` of the Lua actions for `show` and `hide` | I/O |
 | `src/lock.ts` | `withLock`: a pid lock file that serializes `rex do` per pane | I/O |
@@ -45,6 +47,8 @@ agent: rex-info show/hide ──► rex do -b $REX_BLOCK rex_info_show / rex_inf
 | `src/ui/model.ts` | Selection, viewport, height budget | yes |
 | `src/ui/Panel.tsx` | The whole panel from data alone (no state, no effects) | yes |
 | `src/ui/App.tsx` | State, timers, watchers, keys, opening | I/O |
+| `src/ui/finderModel.ts` | The `/` finder's keys as a pure reducer | yes |
+| `src/ui/Finder.tsx` | The finder from data alone, drawn in place of the panel | yes |
 | `src/ui/watch.ts` | `fs.watch` of the git dirs and of the steps dir, with debounce | I/O |
 | `src/ui/run.tsx` | Alternate screen, OSC 7 report, render | I/O |
 | `rex/rex-info.lua` | Rex actions: show, hide, toggle the panel |
@@ -181,6 +185,14 @@ Checked with `rex api describe` and the [Rex Lua API reference](https://www.supe
 | `rex do -b BLOCK ACTION --args JSON` | `rex-info show`/`hide` | `client.action`: an unknown action name fails with `not_found`, printed by `rex do` as `no action named "<name>"`; the args are typed against the action's schema. |
 
 Verified live on 2026-12-02 in a separate Rex session, driven with `rex do -b <block> rex_info_toggle`: create, hide (`detach_block`, same block and process afterwards), show again in the same repository (`move_block`), show from a pane in another repository (`pwd` of the detached panel read through `block.method`, then `block.close` and a new split), hide with the panel itself focused, and the 5 s poll picking up working tree edits. Not checked: whether `move_block` restores the panel's exact previous width (the action passes `ratio = 0.7` anyway).
+
+### D15. Openers and the finder
+
+- **One opener for every way of opening**: `enter`, `/` and `rex-info open` go through `openFile(opener, path)`, after `validateTarget` (D8). An opener is `rex-nvim` (D8's link), `gui` (spawned `detached` with `stdio: 'ignore'` and `unref`ed: it has its own window, outlives the panel, and is never waited for, since an IDE launcher may run as long as the IDE; only an `error` before `spawn` is reported) or `terminal` (D8's `suspendTerminal` path). A command is `terminal` when its basename is a known terminal editor, else `gui`: guessing wrong the other way would leave an app holding the panel's terminal. The path given is absolute, so it cannot be read as an option.
+- **Order**: `REX_INFO_OPENER`, the saved choice, rex-nvim, the known IDE launchers found in `PATH`, `$VISUAL`/`$EDITOR`, one per label. Found once when the panel starts. `o` moves through them and saves the one it lands on as a command line in `<state dir>/prefs/opener` (`openerStore.ts`: `prefs` created private like `steps`, the file written `0600` through a temporary file and a rename; saves are chained, so fast presses end with the last choice). It is read synchronously before the first frame, so `o` never races the read, and only from a `prefs` that is a real directory of this user closed to others and an `opener` that is a regular file (a symlink is refused): its content is run as a program. A refused one is ignored with a warning. Saved, not kept in memory, because the panel runs with Rex's environment (checked: no `$EDITOR`, no variable from the shell profile), so an environment variable alone could not choose for it. An invalid `REX_INFO_OPENER` or saved choice is skipped in the panel (it still opens files) and the first is reported by `doctor`; `rex-info open` fails on `--with` or `REX_INFO_OPENER`, because there the user named it.
+- **Files**: `git ls-files -co --exclude-standard -z` through the `Runner`, read each time the finder opens (not on every refresh: the 5 s poll must stay cheap), deduplicated (a conflicted path is listed once per stage), at most 100,000. A tracked file deleted from the working tree is listed and fails in `validateTarget`, rather than costing a `stat` per file.
+- **Matching** (`fuzzy.ts`): an ordered subsequence, found backward from the end of the path and then tightened forward, scored for runs, word starts and the file name, with a cost per gap and per path length. Linear per path, so ranking 100,000 paths on each key needs no index. No dependency: fzf-like matchers on npm bring more than this needs.
+- **Keys**: while the finder is open, every key goes to `finderKey` (pure), never to the panel's keys or to its batch replay (`jkrpq`), so those letters can be typed. A batch with a carriage return (`rex send "app\r"` once the finder is open) submits what was typed before it, and the pick is ranked again from the new query rather than taken from the last render. The finder replaces the panel while open; leaving it returns to the panel with its state untouched.
 
 ## Exit codes
 

@@ -132,3 +132,97 @@ export function openWithEditor(editor: string, file: string, env: NodeJS.Process
 export function editorOf(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return env.VISUAL || env.EDITOR || undefined;
 }
+
+/**
+ * What opens a file. `rex-nvim` hands it to the Neovim of the Rex session;
+ * `gui` starts an editor or IDE detached (it has its own window, the panel
+ * stays); `terminal` runs an editor in the caller's terminal, which it takes
+ * over until it exits.
+ */
+export type Opener = { kind: 'rex-nvim'; label: string; bin: string } | { kind: 'gui' | 'terminal'; label: string; command: string };
+
+/** Editors that draw inside the terminal. Any other command is taken for an app with its own window. */
+const TERMINAL_EDITORS = new Set(['vi', 'vim', 'nvim', 'nano', 'pico', 'hx', 'helix', 'micro', 'kak', 'emacs', 'emacsclient', 'ne', 'joe', 'mg', 'ed']);
+
+/** Editors and IDEs that `o` offers when their command-line launcher is in PATH. */
+export const KNOWN_IDES = ['code', 'cursor', 'windsurf', 'zed', 'subl', 'idea', 'webstorm', 'pycharm', 'goland', 'fleet'] as const;
+
+/**
+ * An opener from a command line as `REX_INFO_OPENER`, `$EDITOR` or `--with`
+ * give it: `rex-nvim`, or a program with arguments split on whitespace
+ * (`code -r`), never through a shell.
+ */
+export function openerFrom(command: string, env: NodeJS.ProcessEnv = process.env): Opener {
+  const program = command.trim().split(/\s+/)[0];
+  if (!program) throw new Error('the opener command is empty');
+  if (program === 'rex-nvim') {
+    const bin = rexNvimBin(env);
+    if (!bin) throw new Error('rex-nvim not found in PATH');
+    return { kind: 'rex-nvim', label: 'rex-nvim', bin };
+  }
+  const name = basename(program);
+  return { kind: TERMINAL_EDITORS.has(name) ? 'terminal' : 'gui', label: name, command: command.trim() };
+}
+
+/**
+ * Every opener available, the default first: `REX_INFO_OPENER` when set,
+ * then the one `o` saved (`saved`), rex-nvim, the known IDEs found in PATH,
+ * and `$VISUAL`/`$EDITOR`. One per label, so `code` set in two places is
+ * offered once. An invalid `REX_INFO_OPENER` or saved opener is left out
+ * here; `doctor` and `rex-info open` report the first.
+ */
+export function openerCandidates(env: NodeJS.ProcessEnv = process.env, saved?: string): Opener[] {
+  const out: Opener[] = [];
+  const add = (o: Opener | undefined): void => {
+    if (o && !out.some((x) => x.label === o.label)) out.push(o);
+  };
+  const tryFrom = (command: string | undefined): Opener | undefined => {
+    if (!command?.trim()) return undefined;
+    try {
+      return openerFrom(command, env);
+    } catch {
+      return undefined;
+    }
+  };
+  add(tryFrom(env.REX_INFO_OPENER));
+  add(tryFrom(saved));
+  const rexNvim = rexNvimBin(env);
+  if (rexNvim) add({ kind: 'rex-nvim', label: 'rex-nvim', bin: rexNvim });
+  for (const ide of KNOWN_IDES) if (which(ide, env.PATH)) add({ kind: 'gui', label: ide, command: ide });
+  add(tryFrom(editorOf(env)));
+  return out;
+}
+
+/**
+ * Starts an app with its own window on a validated file and returns once it
+ * has started: the process is detached, so it outlives the panel and never
+ * holds the terminal. Its exit status is not watched (an IDE launcher may run
+ * as long as the IDE); only a failure to start is reported.
+ */
+export function openDetached(command: string, file: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const [program, ...args] = editorArgv(command, file);
+  return new Promise((resolve, reject) => {
+    const child = spawn(program!, args, { env, stdio: 'ignore', detached: true });
+    child.once('error', (e) => reject(new Error(`${basename(program!)} failed: ${e.message}`)));
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+/**
+ * Opens a validated file with `opener`. `inTerminal` runs a terminal editor:
+ * the panel passes Ink's `suspendTerminal`, which hands the terminal over and
+ * redraws when the editor exits; the CLI runs it directly.
+ */
+export function openFile(opener: Opener, file: string, inTerminal: (run: () => Promise<void>) => Promise<void>, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  switch (opener.kind) {
+    case 'rex-nvim':
+      return openWithRexNvim(opener.bin, file, env);
+    case 'gui':
+      return openDetached(opener.command, file, env);
+    case 'terminal':
+      return inTerminal(() => openWithEditor(opener.command, file, env));
+  }
+}

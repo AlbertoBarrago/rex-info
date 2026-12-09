@@ -2,7 +2,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { editorOf, rexNvimBin, which } from './open.js';
+import { openerCandidates, openerFrom, rexNvimBin, which } from './open.js';
+import { readSavedOpener } from './openerStore.js';
 import { findLsof } from './procs.js';
 import { SKILL_SOURCE, skillTarget } from './skill.js';
 
@@ -108,9 +109,29 @@ export function doctor(): number {
   }
 
   const rexNvim = rexNvimBin();
-  check(rexNvim ? 'ok' : 'warn', rexNvim ? `rex-nvim ${rexNvim}: enter opens files in Neovim in Rex` : 'rex-nvim not in PATH: enter falls back to $VISUAL/$EDITOR');
-  const editor = editorOf();
-  if (!rexNvim) check(editor ? 'ok' : 'warn', editor ? `editor fallback: ${editor}` : 'no $VISUAL/$EDITOR: enter can only show the path');
+  check(rexNvim ? 'ok' : 'warn', rexNvim ? `rex-nvim ${rexNvim}: files can open in Neovim in Rex` : 'rex-nvim not in PATH');
+  const wanted = process.env.REX_INFO_OPENER;
+  if (wanted?.trim()) {
+    let problem: string | undefined;
+    try {
+      const o = openerFrom(wanted);
+      if (o.kind !== 'rex-nvim' && !which(wanted.trim().split(/\s+/)[0]!)) problem = `${o.label} not found in PATH`;
+    } catch (e) {
+      problem = (e as Error).message;
+    }
+    if (problem) check('warn', `REX_INFO_OPENER=${wanted}: ${problem}`);
+  }
+  let saved: string | undefined;
+  try {
+    saved = readSavedOpener();
+  } catch (e) {
+    check('warn', `saved opener ignored: ${(e as Error).message}`);
+  }
+  const openers = openerCandidates(process.env, saved);
+  check(
+    openers.length ? 'ok' : 'warn',
+    openers.length ? `files open with ${openers[0]!.label}${openers.length > 1 ? ` (o switches to ${openers.slice(1).map((o) => o.label).join(', ')})` : ''}` : 'no opener (rex-nvim, IDE launcher, $VISUAL/$EDITOR): opening a file only shows its path',
+  );
 
   for (const [level, text] of results) process.stdout.write(`${level.padEnd(4)}  ${text}\n`);
   return results.some(([l]) => l === 'fail') ? 1 : 0;
