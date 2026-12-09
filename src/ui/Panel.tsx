@@ -477,6 +477,23 @@ function AgentRowView({ row, now, current }: { row: AgentRow; now: number; curre
       return <AgentLine mark="·" text={`+${row.count} more`} dim />;
     case 'tool':
       return <AgentLine mark="└" markColor={COLOR.info} text={toolLabel(row.tool)} dim={!row.tool.running} right={ago(now - row.tool.at)} />;
+    case 'subagent': {
+      const sub = row.sub;
+      const label = sub.description ?? sub.agentType ?? sub.id;
+      // The tool only while it works: an ended subagent's last call is history.
+      const text = sub.running && sub.tool ? `${label} · ${toolLabel(sub.tool)}` : label;
+      return (
+        <AgentLine
+          mark={sub.running ? '↳' : '✓'}
+          markColor={sub.running ? COLOR.accent2 : COLOR.ok}
+          text={text}
+          dim={!sub.running}
+          right={ago(now - (sub.running && sub.tool ? sub.tool.at : sub.updatedAt))}
+        />
+      );
+    }
+    case 'subagentsMore':
+      return <AgentLine mark="↳" text={`+${row.count} ${row.count === 1 ? 'subagent' : 'subagents'}`} dim />;
     case 'error':
       return <AgentLine mark="!" markColor={COLOR.warn} text={row.text} dim />;
     case 'more':

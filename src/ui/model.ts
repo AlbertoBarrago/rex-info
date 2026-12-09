@@ -1,5 +1,5 @@
 import type { GitInfo } from '../snapshot.js';
-import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Worktree } from '../types.js';
+import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Subagent, Worktree } from '../types.js';
 
 /**
  * The path the cursor is on. The cursor is anchored to the path, not the
@@ -250,6 +250,9 @@ export type AgentRow =
   /** Steps ahead that did not fit. */
   | { kind: 'stepsMore'; count: number }
   | { kind: 'tool'; tool: AgentTool }
+  | { kind: 'subagent'; sub: Subagent }
+  /** Subagents that did not fit. */
+  | { kind: 'subagentsMore'; count: number }
   | { kind: 'error'; text: string }
   /** Agents that did not fit. */
   | { kind: 'more'; count: number };
@@ -257,7 +260,11 @@ export type AgentRow =
 /** Agents with something to show, the ones at work first, then in the reader's order. */
 export function activeAgents(list: readonly RunningProcess[]): RunningProcess[] {
   const shown = list.filter((p) => p.kind === 'agent' && p.activity);
-  const working = (p: RunningProcess): boolean => p.activity?.status === 'busy' || p.activity?.tool?.running === true || p.activity?.steps?.items.some((s) => s.state === 'active') === true;
+  const working = (p: RunningProcess): boolean =>
+    p.activity?.status === 'busy' ||
+    p.activity?.tool?.running === true ||
+    p.activity?.steps?.items.some((s) => s.state === 'active') === true ||
+    p.activity?.subagents?.some((s) => s.running) === true;
   return [...shown.filter(working), ...shown.filter((p) => !working(p))];
 }
 
@@ -277,7 +284,7 @@ function promptRow(p: RunningProcess): string | undefined {
 export function agentRowDemand(p: RunningProcess): number {
   const a = p.activity;
   if (!a) return 0;
-  return 1 + (promptRow(p) ? 1 : 0) + (a.steps?.items.length ?? 0) + (liveTool(p) ? 1 : 0) + (a.error ? 1 : 0);
+  return 1 + (promptRow(p) ? 1 : 0) + (a.steps?.items.length ?? 0) + (liveTool(p) ? 1 : 0) + (a.subagents?.length ?? 0) + (a.error ? 1 : 0);
 }
 
 /** Rows the agents section asks the budget for. */
@@ -313,9 +320,21 @@ export function fitSteps(items: readonly Step[], rows: number): AgentRow[] {
 }
 
 /**
+ * Fits subagents (already ordered: at work first) in at most `rows` rows,
+ * the last one a `+N subagents` line when they do not all fit.
+ */
+export function fitSubagents(subs: readonly Subagent[], rows: number): AgentRow[] {
+  if (rows <= 0 || subs.length === 0) return [];
+  if (subs.length <= rows) return subs.map((sub) => ({ kind: 'subagent', sub }));
+  const shown = rows - 1;
+  return [...subs.slice(0, shown).map((sub): AgentRow => ({ kind: 'subagent', sub })), { kind: 'subagentsMore', count: subs.length - shown }];
+}
+
+/**
  * One agent's rows in `rows` (at least 1): the agent itself, then, by
- * priority, its current tool, its steps, its prompt and an error, drawn in
- * the order agent, prompt, steps, tool, error.
+ * priority, its current tool, its subagents (leaving a row for the step in
+ * progress when it has steps), its steps, its prompt and an error, drawn in the order
+ * agent, prompt, steps, tool, subagents, error.
  */
 export function agentRows(p: RunningProcess, rows: number): AgentRow[] {
   const a = p.activity;
@@ -323,6 +342,10 @@ export function agentRows(p: RunningProcess, rows: number): AgentRow[] {
   const tool = liveTool(p);
   const showTool = tool !== undefined && left > 0;
   if (showTool) left--;
+  const hasSteps = (a?.steps?.items.length ?? 0) > 0;
+  // The step in progress always keeps a row, as in fitSteps.
+  const subs = fitSubagents(a?.subagents ?? [], hasSteps ? left - 1 : left);
+  left -= subs.length;
   const steps = fitSteps(a?.steps?.items ?? [], left);
   left -= steps.length;
   const prompt = promptRow(p);
@@ -334,6 +357,7 @@ export function agentRows(p: RunningProcess, rows: number): AgentRow[] {
     ...(showPrompt ? [{ kind: 'prompt', text: prompt } as AgentRow] : []),
     ...steps,
     ...(showTool ? [{ kind: 'tool', tool } as AgentRow] : []),
+    ...subs,
     ...(showError ? [{ kind: 'error', text: a!.error! } as AgentRow] : []),
   ];
 }

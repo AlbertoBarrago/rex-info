@@ -166,6 +166,14 @@ export function activityLines(a: AgentActivity, now: number): string[] {
     }
   }
   if (a.tool) out.push(`tool: ${toolLabel(a.tool)}  (${a.tool.running ? 'running, ' : ''}${ago(now - a.tool.at)})`);
+  if (a.subagents?.length) {
+    out.push('subagents:');
+    for (const s of a.subagents) {
+      const label = oneLine(s.description ?? s.agentType ?? s.id);
+      const tool = s.running && s.tool ? `  ${toolLabel(s.tool)}` : '';
+      out.push(`  ${s.running ? '↳' : '✓'} ${label}${tool}  (${s.running ? 'running, ' : 'ended, '}${ago(now - s.updatedAt)})`);
+    }
+  }
   if (a.error) out.push(`(activity: ${a.error})`);
   return out;
 }

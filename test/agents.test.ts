@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { renderToString } from 'ink';
 import { createElement } from 'react';
-import { parseTranscript, projectDirName, readActivity, todoSteps, toolDetail, withActivity } from '../src/activity.js';
+import { MAX_SUBAGENT_READS, MAX_SUBAGENTS, parseTranscript, projectDirName, readActivity, readSubagents, todoSteps, toolDetail, withActivity } from '../src/activity.js';
 import { readSmallFile, readTail } from '../src/files.js';
 import { activityLines } from '../src/format.js';
 import { parseLstart } from '../src/procs.js';
 import { planSteps, writeStepsFile, nextStep } from '../src/steps.js';
 import type { GitInfo } from '../src/snapshot.js';
-import type { AgentActivity, RunningProcess, Step } from '../src/types.js';
-import { agentRowDemand, agentsDemand, budget, FIXED_ROWS, fitSteps, layoutAgents, MIN_AGENT_ROWS } from '../src/ui/model.js';
+import type { AgentActivity, RunningProcess, Step, Subagent } from '../src/types.js';
+import { agentRowDemand, agentsDemand, budget, FIXED_ROWS, fitSteps, fitSubagents, layoutAgents, MIN_AGENT_ROWS } from '../src/ui/model.js';
 import { Panel, type PanelProps } from '../src/ui/Panel.js';
 import { tempDir } from './helpers.js';
 
@@ -378,5 +378,126 @@ describe('agents section', () => {
   it('prints the activity in the text output', () => {
     const out = activityLines(busy.activity!, NOW);
     assert.deepEqual(out, ['busy · Form wizard', 'prompt: build the form', 'steps:', '  ✓ create the form', '  ▸ fill the data  (2m)', '  · test', 'tool: Bash: npm test  (running, 12s)']);
+  });
+});
+
+/**
+ * A session transcript with subagents beside it, as Claude Code lays them
+ * out: `<sessionId>/subagents/agent-<id>.jsonl` (+ `.meta.json`), workflow
+ * agents under `workflows/<run>/`. `age` sets each transcript's mtime before NOW.
+ */
+function sessionWithSubagents(subs: Array<{ id: string; dir?: string; meta?: object | string; lines: string[]; age: number }>): string {
+  const dir = tempDir();
+  const transcript = join(dir, 's-1.jsonl');
+  writeFileSync(transcript, '');
+  for (const sub of subs) {
+    const at = join(dir, 's-1', 'subagents', sub.dir ?? '');
+    mkdirSync(at, { recursive: true });
+    const file = join(at, `agent-${sub.id}.jsonl`);
+    writeFileSync(file, sub.lines.join('\n'));
+    if (sub.meta !== undefined) writeFileSync(join(at, `agent-${sub.id}.meta.json`), typeof sub.meta === 'string' ? sub.meta : JSON.stringify(sub.meta));
+    utimesSync(file, (NOW - sub.age) / 1000, (NOW - sub.age) / 1000);
+  }
+  return transcript;
+}
+
+const side = { isSidechain: true };
+
+describe('subagents', () => {
+  it('lists the ones at work and the ones just ended, workflow agents included, at work first', async () => {
+    const transcript = sessionWithSubagents([
+      { id: 'a1', meta: { description: 'Explore the code', agentType: 'Explore' }, lines: [toolUse('x', 'Grep', { pattern: 'foo' }, undefined, side)], age: 5_000 },
+      { id: 'a2', meta: { description: 'Write tests', finished: true }, lines: [toolUse('y', 'Bash', { command: 'npm test' }, undefined, side)], age: 20_000 },
+      // A workflow agent: never `finished`, so while its last write is recent it counts as at work.
+      { id: 'w1', dir: 'workflows/wf_1', meta: { description: 'search', agentType: 'workflow-subagent' }, lines: [toolUse('z', 'Read', { file_path: '/a/b.ts' }, undefined, side), toolResult('z')], age: 30_000 },
+      // Waiting on a long tool call: still at work after the quiet minute.
+      { id: 'a3', meta: { description: 'Build' }, lines: [toolUse('b', 'Bash', { description: 'Build it' }, undefined, side)], age: 5 * 60_000 },
+      // Unfinished but silent past the quiet minute with nothing open: interrupted, not listed.
+      { id: 'a4', meta: { description: 'Gone' }, lines: [toolUse('c', 'Read', { file_path: '/a' }, undefined, side), toolResult('c')], age: 2 * 60_000 },
+      // Too old to look at.
+      { id: 'a5', meta: { description: 'Old' }, lines: [toolUse('d', 'Bash', { command: 'x' }, undefined, side)], age: 30 * 60_000 },
+    ]);
+    const { list, error } = await readSubagents(transcript, NOW);
+    assert.equal(error, undefined);
+    assert.deepEqual(
+      list.map((s) => [s.id, s.description, s.running, s.tool?.name, s.tool?.running]),
+      [
+        ['a1', 'Explore the code', true, 'Grep', true],
+        ['w1', 'search', true, 'Read', false],
+        ['a3', 'Build', true, 'Bash', true],
+        ['a2', 'Write tests', false, 'Bash', false],
+      ],
+    );
+  });
+
+  it('works without a meta file, names a broken one, and caps the list', async () => {
+    const many = Array.from({ length: MAX_SUBAGENTS + 2 }, (_, i) => ({ id: `m${i}`, lines: [toolUse(`t${i}`, 'Grep', { pattern: 'p' }, undefined, side)], age: 1000 + i }));
+    const transcript = sessionWithSubagents([...many, { id: 'bad', meta: '{nope', lines: [], age: 500 }]);
+    const { list, error } = await readSubagents(transcript, NOW);
+    assert.equal(list.length, MAX_SUBAGENTS);
+    assert.equal(list[0]?.id, 'm0');
+    assert.equal(list[0]?.description, undefined);
+    assert.match(error ?? '', /^bad: /);
+  });
+
+  it('reads only the most recently written files', async () => {
+    const fresh = Array.from({ length: MAX_SUBAGENT_READS }, (_, i) => ({ id: `f${i}`, lines: [toolUse(`t${i}`, 'Grep', { pattern: 'p' }, undefined, side)], age: 1000 + i }));
+    // Older than every fresh one, so past the cap: its broken meta is never read.
+    const transcript = sessionWithSubagents([...fresh, { id: 'late', meta: '{nope', lines: [], age: 5000 }]);
+    const { list, error } = await readSubagents(transcript, NOW);
+    assert.equal(error, undefined);
+    assert.equal(list.length, MAX_SUBAGENTS);
+  });
+
+  it('is empty for a session that started none', async () => {
+    const dir = tempDir();
+    assert.deepEqual(await readSubagents(join(dir, 's-1.jsonl'), NOW), { list: [] });
+  });
+
+  it("are attached to the agent's activity, a broken one an error beside the session's own", async () => {
+    const claudeDir = claudeHome({ status: 'busy', procStart: 'Wed Dec  2 10:00:00 2026' }, [toolUse('t', 'Agent', { description: 'Explore' })]);
+    const base = join(claudeDir, 'projects', projectDirName('/work/app'), 's-1', 'subagents');
+    mkdirSync(base, { recursive: true });
+    writeFileSync(join(base, 'agent-q1.jsonl'), toolUse('g', 'Grep', { pattern: 'x' }, undefined, side));
+    writeFileSync(join(base, 'agent-q1.meta.json'), JSON.stringify({ description: 'Explore' }));
+    mkdirSync(join(base, 'agent-q2.jsonl'));
+    const a = await readActivity(agent(200), { claudeDir, stepsDir: tempDir(), now: () => Date.now() });
+    assert.equal(a?.tool?.name, 'Agent');
+    assert.deepEqual(a?.subagents?.map((s) => [s.id, s.running]), [['q1', true]]);
+    assert.match(a?.error ?? '', /^claude session: subagents: .*not a regular file/);
+  });
+});
+
+describe('subagents layout', () => {
+  const sub = (id: string, running = true): Subagent => ({ id, description: `task ${id}`, running, updatedAt: NOW - 20_000, ...(running ? { tool: { name: 'Grep', detail: 'foo', at: NOW - 12_000, running: true } } : {}) });
+
+  it('folds the ones that do not fit', () => {
+    assert.deepEqual(fitSubagents([sub('a'), sub('b'), sub('c')], 2).map((r) => r.kind), ['subagent', 'subagentsMore']);
+    assert.deepEqual(fitSubagents([sub('a')], 0), []);
+  });
+
+  it('gives them rows after the tool, keeping one for the step in progress', () => {
+    const plan = nextStep(planSteps(['one', 'two'], NOW), NOW);
+    const p = agent(1, { status: 'busy', tool: { name: 'Agent', at: NOW, running: true }, steps: { source: 'rex-info', items: plan, updatedAt: NOW }, subagents: [sub('a'), sub('b'), sub('c')] });
+    assert.equal(agentRowDemand(p), 1 + 2 + 1 + 3);
+    assert.deepEqual(layoutAgents([p], 5).map((r) => r.kind), ['agent', 'step', 'tool', 'subagent', 'subagentsMore']);
+    assert.deepEqual(layoutAgents([p], 7).map((r) => r.kind), ['agent', 'step', 'step', 'tool', 'subagent', 'subagent', 'subagent']);
+    // One row left after the tool: the step in progress keeps it.
+    assert.deepEqual(layoutAgents([p], 3).map((r) => r.kind), ['agent', 'step', 'tool']);
+  });
+
+  it('counts an agent with a subagent at work as working', () => {
+    const idle = agent(1, { status: 'idle', title: 'A' });
+    const bg = agent(2, { status: 'idle', title: 'B', subagents: [sub('a')] });
+    assert.equal(layoutAgents([idle, bg], 3)[0]?.kind === 'agent' && (layoutAgents([idle, bg], 3)[0] as { proc: RunningProcess }).proc.pid, 2);
+  });
+
+  it('draws them under the agent, and in the text output', () => {
+    const p = agent(1, { status: 'busy', title: 'Main', subagents: [sub('a'), sub('b', false)] }, '/work/app', NOW - 60_000);
+    const lines = render({ processes: { ok: true, data: { partial: false, list: [p] } } });
+    const at = lines.findIndex((l) => /AGENTS 1/.test(l));
+    assert.match(lines[at + 2]!, /^ {3}↳ task a · Grep: foo\s+12s$/);
+    assert.match(lines[at + 3]!, /^ {3}✓ task b\s+20s$/);
+    assert.deepEqual(activityLines(p.activity!, NOW).slice(1), ['subagents:', '  ↳ task a  Grep: foo  (running, 20s)', '  ✓ task b  (ended, 20s)']);
   });
 });

@@ -206,8 +206,30 @@ export interface AgentActivity {
   prompt?: string;
   tool?: AgentTool;
   steps?: AgentSteps;
+  /**
+   * Claude Code subagents (Agent tool, forks, workflow agents) of this
+   * session: the ones at work, then the ones that ended in the last minute,
+   * newest first. Additive: schema version 1 still holds.
+   */
+  subagents?: Subagent[];
   /** Why some of the activity could not be read (a file present but unreadable or malformed). */
   error?: string;
+}
+
+/** A subagent a Claude Code session started, read from its own transcript under the session's directory. */
+export interface Subagent {
+  /** Claude Code's agent id (the `agent-<id>` file name). */
+  id: string;
+  /** The short description the session gave it, else its type. */
+  description?: string;
+  /** `general-purpose`, `Explore`, `fork`, `workflow-subagent`, ... */
+  agentType?: string;
+  /** Still at work, as far as its files tell (see D14 in docs/architecture.md). */
+  running: boolean;
+  /** Its latest tool call. */
+  tool?: AgentTool;
+  /** Last write to its transcript, milliseconds since the epoch. */
+  updatedAt: number;
 }
 
 export interface Processes {

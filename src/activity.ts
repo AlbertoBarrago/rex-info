@@ -4,7 +4,7 @@ import { basename, join } from 'node:path';
 import { isMissing, readSmallFile, readTail } from './files.js';
 import { parseLstart } from './procs.js';
 import { readStepsFile, stepsDir } from './steps.js';
-import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, RunningProcess, Step } from './types.js';
+import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, RunningProcess, Step, Subagent } from './types.js';
 
 /**
  * How much of a Claude Code transcript is read, from its end. Transcripts
@@ -18,6 +18,8 @@ export interface ActivityOptions {
   claudeDir?: string;
   /** Where `rex-info steps` writes (`stepsDir()`). */
   stepsDir?: string;
+  /** The clock subagents' ages are measured against. */
+  now?: () => number;
 }
 
 export function claudeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -167,11 +169,12 @@ function isHumanTurn(rec: Json): boolean {
  * records of a transcript tail. Lines that do not parse are skipped: the
  * file is written while it is read, and its format is Claude Code's own,
  * not a public one. Subagent records (`isSidechain`) are ignored: they are
- * not what the session itself is doing. The tool is the newest call of the
- * current turn still waiting for its result (with parallel calls, a later
- * one can finish first), else the newest call.
+ * not what the session itself is doing; `sidechain` reads a subagent's own
+ * transcript instead, where every record is one. The tool is the newest
+ * call of the current turn still waiting for its result (with parallel
+ * calls, a later one can finish first), else the newest call.
  */
-export function parseTranscript(text: string): TranscriptActivity {
+export function parseTranscript(text: string, { sidechain = false }: { sidechain?: boolean } = {}): TranscriptActivity {
   const out: TranscriptActivity = {};
   const results = new Set<string>();
   let latest: AgentTool | undefined;
@@ -188,7 +191,7 @@ export function parseTranscript(text: string): TranscriptActivity {
       // A record half written, or a format change: one line less to learn from, not an error.
       continue;
     }
-    if (typeof rec !== 'object' || rec === null || rec.isSidechain === true) continue;
+    if (typeof rec !== 'object' || rec === null || (!sidechain && rec.isSidechain === true)) continue;
     const at = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) : NaN;
     if (rec.type === 'ai-title' && out.title === undefined) out.title = str(rec.aiTitle);
     else if (rec.type === 'last-prompt' && out.prompt === undefined) out.prompt = str(rec.lastPrompt);
@@ -216,6 +219,116 @@ export function parseTranscript(text: string): TranscriptActivity {
   const tool = running ?? latest;
   if (tool) out.tool = tool;
   return out;
+}
+
+/**
+ * A subagent that has not written for this long, with no tool call open, is
+ * taken as ended: workflow agents never get `finished` in their meta file,
+ * and an interrupted one keeps whatever it last had. Also how long an ended
+ * subagent stays listed.
+ */
+export const SUBAGENT_QUIET_MS = 60_000;
+/** A subagent waiting on a tool call is still at work for this long (Bash's own limit is 10 minutes). */
+export const SUBAGENT_TOOL_MS = 10 * 60_000;
+/** At most this many subagents per agent: the panel has no room for more, and each one costs a read. */
+export const MAX_SUBAGENTS = 8;
+/**
+ * At most this many subagent files are read per refresh, the most recently
+ * written: whether one is at work is only known once read, so the cap on
+ * what is shown cannot bound the reads, and a workflow can start dozens.
+ */
+export const MAX_SUBAGENT_READS = 32;
+/** Only the latest tool call of a subagent is needed: a smaller tail than the session's. */
+export const SUBAGENT_TAIL_BYTES = 64 * 1024;
+
+const SUBAGENT_FILE = /^agent-([\w-]+)\.jsonl$/;
+
+/** `agent-<id>.jsonl` files in `dir`; none when it does not exist. */
+async function agentFiles(dir: string): Promise<string[]> {
+  try {
+    return (await readdir(dir)).filter((f) => SUBAGENT_FILE.test(f)).map((f) => join(dir, f));
+  } catch (e) {
+    if (isMissing(e)) return [];
+    throw e;
+  }
+}
+
+/** The fields of `agent-<id>.meta.json` this reader uses; an unexpected shape gives none. */
+function parseSubagentMeta(text: string): { description?: string; agentType?: string; finished: boolean } {
+  const v = JSON.parse(text) as Json | null;
+  if (typeof v !== 'object' || v === null) return { finished: false };
+  return {
+    ...(str(v.description) ? { description: str(v.description) } : {}),
+    ...(str(v.agentType) ? { agentType: str(v.agentType) } : {}),
+    finished: v.finished === true,
+  };
+}
+
+/** One subagent from its transcript and meta file; undefined when it ended too long ago to list. */
+async function readSubagent(file: string, mtime: number, now: number): Promise<Subagent | undefined> {
+  const id = SUBAGENT_FILE.exec(basename(file))![1]!;
+  let meta: ReturnType<typeof parseSubagentMeta> = { finished: false };
+  try {
+    meta = parseSubagentMeta(await readSmallFile(file.replace(/\.jsonl$/, '.meta.json')));
+  } catch (e) {
+    if (!isMissing(e)) throw new Error(`${id}: ${message(e)}`);
+  }
+  const t = parseTranscript(await readTail(file, SUBAGENT_TAIL_BYTES), { sidechain: true });
+  const age = now - mtime;
+  const running = !meta.finished && age <= (t.tool?.running ? SUBAGENT_TOOL_MS : SUBAGENT_QUIET_MS);
+  if (!running && age > SUBAGENT_QUIET_MS) return undefined;
+  const description = meta.description ?? meta.agentType;
+  return {
+    id,
+    ...(description ? { description } : {}),
+    ...(meta.agentType ? { agentType: meta.agentType } : {}),
+    running,
+    ...(t.tool ? { tool: running ? t.tool : { ...t.tool, running: false } } : {}),
+    updatedAt: mtime,
+  };
+}
+
+/**
+ * The subagents of the session whose transcript is `transcript`: Claude
+ * Code keeps them beside it, in `<sessionId>/subagents/` (workflow agents
+ * one level deeper, under `workflows/<run>/`). Only files written in the
+ * last `SUBAGENT_TOOL_MS` are read, the newest `MAX_SUBAGENT_READS` of them. The ones at work first, then by last
+ * write, at most `MAX_SUBAGENTS`. A file that cannot be read is skipped and
+ * named in `error`, the others still listed.
+ */
+export async function readSubagents(transcript: string, now: number): Promise<{ list: Subagent[]; error?: string }> {
+  const root = join(transcript.replace(/\.jsonl$/, ''), 'subagents');
+  const files = await agentFiles(root);
+  let runs: string[] = [];
+  try {
+    runs = await readdir(join(root, 'workflows'));
+  } catch (e) {
+    if (!isMissing(e)) throw e;
+  }
+  for (const run of runs) files.push(...(await agentFiles(join(root, 'workflows', run))));
+  const recent: Array<{ file: string; mtime: number }> = [];
+  for (const file of files) {
+    try {
+      const mtime = (await stat(file)).mtimeMs;
+      if (now - mtime <= SUBAGENT_TOOL_MS) recent.push({ file, mtime });
+    } catch (e) {
+      // Gone between the listing and the stat: nothing to show.
+      if (!isMissing(e)) throw e;
+    }
+  }
+  recent.sort((a, b) => b.mtime - a.mtime);
+  const errors: string[] = [];
+  const list: Subagent[] = [];
+  for (const { file, mtime } of recent.slice(0, MAX_SUBAGENT_READS)) {
+    try {
+      const sub = await readSubagent(file, mtime, now);
+      if (sub) list.push(sub);
+    } catch (e) {
+      if (!isMissing(e)) errors.push(message(e));
+    }
+  }
+  list.sort((a, b) => Number(b.running) - Number(a.running) || b.updatedAt - a.updatedAt);
+  return { list: list.slice(0, MAX_SUBAGENTS), ...(errors.length ? { error: errors.join('; ') } : {}) };
 }
 
 /** The session file of the first of `ids` that has one and whose start time matches, or undefined. */
@@ -248,20 +361,30 @@ type ClaudeActivity = Omit<AgentActivity, 'steps'> & { todos?: AgentSteps };
  * its own. A transcript that cannot be read leaves the status in place and
  * says why in `error`.
  */
-export async function readClaudeActivity(dir: string, ids: readonly ProcessIdentity[]): Promise<ClaudeActivity | undefined> {
+export async function readClaudeActivity(dir: string, ids: readonly ProcessIdentity[], now: number = Date.now()): Promise<ClaudeActivity | undefined> {
   const session = await findSession(dir, ids);
   if (session === undefined) return undefined;
   const out: ClaudeActivity = session.status ? { status: session.status } : {};
   let t: TranscriptActivity;
+  let transcript: string | undefined;
   try {
-    const transcript = await findTranscript(dir, session);
+    transcript = await findTranscript(dir, session);
     if (transcript === undefined) return out;
     t = parseTranscript(await readTail(transcript, TRANSCRIPT_TAIL_BYTES));
   } catch (e) {
     return { ...out, error: `transcript: ${(e as Error).message}` };
   }
+  // Read on their own: a broken subagent file must not hide the session's own activity.
+  let subs: Awaited<ReturnType<typeof readSubagents>>;
+  try {
+    subs = await readSubagents(transcript, now);
+  } catch (e) {
+    subs = { list: [], error: message(e) };
+  }
   return {
     ...out,
+    ...(subs.list.length > 0 ? { subagents: subs.list } : {}),
+    ...(subs.error ? { error: `subagents: ${subs.error}` } : {}),
     ...(t.title ? { title: t.title } : {}),
     ...(t.prompt ? { prompt: t.prompt } : {}),
     // An idle session's last call is over, whatever the transcript says (an interrupted call never gets a result).
@@ -298,7 +421,7 @@ export async function readActivity(proc: RunningProcess, opts: ActivityOptions =
   }
   if (proc.agent === 'claude') {
     try {
-      const claude = await readClaudeActivity(opts.claudeDir ?? claudeDir(), ids);
+      const claude = await readClaudeActivity(opts.claudeDir ?? claudeDir(), ids, (opts.now ?? Date.now)());
       if (claude) {
         const { todos, error, ...rest } = claude;
         if (error) errors.push(`claude session: ${error}`);
