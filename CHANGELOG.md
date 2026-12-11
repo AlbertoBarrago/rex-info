@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
+A heart monitor for the agents, and a doctor that asks Rex.
+
 ### Added
 
 - A PULSE heart monitor under the agents: the tool calls of the repository's Claude Code agents as an ECG trace, one beat per call, one braille dot per second, coloured by height and faded on the older side, blank where nothing is known yet, with a beating `♥` and the calls of the last minute as `bpm`. It takes only rows nothing else wants. `status --json` carries the calls as `activity.pulse` (`since`, `events`). Additive: schema 1 still holds.
