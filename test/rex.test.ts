@@ -218,27 +218,87 @@ describe('doctor skill check', () => {
 });
 
 describe('doctor Lua check', () => {
-  /** An XDG config dir whose rex/init.lua requires the given rex-info.lua. */
-  function rexConfig(lua: string): string {
+  const BUNDLED_LUA = readFileSync(join(ROOT, 'rex', 'rex-info.lua'), 'utf8');
+
+  /** An XDG config dir whose rex/init.lua (given text) loads the given rex-info.lua. */
+  function rexConfig(lua: string, init = 'require("rex-info")\n'): string {
     const xdg = tempDir();
     mkdirSync(join(xdg, 'rex'));
-    writeFileSync(join(xdg, 'rex', 'init.lua'), 'require("rex-info")\n');
+    writeFileSync(join(xdg, 'rex', 'init.lua'), init);
     writeFileSync(join(xdg, 'rex', 'rex-info.lua'), lua);
     return xdg;
   }
 
-  it('warns when the installed rex-info.lua lacks the show and hide actions', () => {
+  /**
+   * A fake `rex` for `config check --json`: prints `prelude` (a config's Lua print output) and then
+   * a report listing `actions`, or exits 1 when `actions` is undefined. Logs its argv.
+   */
+  function stubRexCheck(actions: string[] | undefined, prelude = ''): { bin: string; argv: () => string[] } {
+    const dir = tempDir();
+    const bin = join(dir, 'rex');
+    const log = join(dir, 'argv.log');
+    const report = JSON.stringify({ path: 'x', actions: (actions ?? []).map((name) => ({ name, kind: 'lua' })) }, null, 2);
+    writeFileSync(join(dir, 'out.txt'), prelude + report + '\n');
+    writeFileSync(
+      bin,
+      actions === undefined
+        ? `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\necho 'Error: the configuration has errors' >&2\nexit 1\n`
+        : `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\ncat '${join(dir, 'out.txt')}'\n`,
+    );
+    chmodSync(bin, 0o755);
+    return { bin, argv: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').slice(0, -1) : []) };
+  }
+
+  const ALL = ['rex_info_show', 'rex_info_hide', 'rex_info_toggle'];
+
+  it('warns when the installed rex-info.lua differs from the bundled one', () => {
     const old = 'rex.action{\n  name        = "rex_info_toggle",\n}\n';
-    const r = cli(['doctor'], { HOME: tempDir(), XDG_CONFIG_HOME: rexConfig(old) });
-    assert.match(r.stdout, /^warn {2}installed rex-info\.lua is older than this CLI, copy rex\/rex-info\.lua again$/m);
+    const r = cli(['doctor'], { HOME: tempDir(), XDG_CONFIG_HOME: rexConfig(old), REX_BIN: stubRexCheck(['rex_info_toggle']).bin });
+    assert.match(r.stdout, /^warn {2}Rex action not loaded by .*init\.lua \(missing rex_info_show, rex_info_hide\)/m);
+    assert.match(r.stdout, /^warn {2}.*rex-info\.lua differs from this version's: copy rex\/rex-info\.lua again/m);
     assert.equal(r.status, 0, r.stdout);
   });
 
   it('accepts a copy of the current rex-info.lua', () => {
-    const xdg = rexConfig('');
-    copyFileSync(join(ROOT, 'rex', 'rex-info.lua'), join(xdg, 'rex', 'rex-info.lua'));
-    const r = cli(['doctor'], { HOME: tempDir(), XDG_CONFIG_HOME: xdg });
-    assert.match(r.stdout, /^ok {4}Rex action installed/m);
-    assert.doesNotMatch(r.stdout, /older than this CLI/);
+    const xdg = rexConfig(BUNDLED_LUA);
+    const rex = stubRexCheck(ALL);
+    const r = cli(['doctor'], { HOME: tempDir(), XDG_CONFIG_HOME: xdg, REX_BIN: rex.bin });
+    assert.match(r.stdout, /^ok {4}Rex action installed \(Rex loads rex_info_show, rex_info_hide, rex_info_toggle\)$/m);
+    assert.doesNotMatch(r.stdout, /differs from this version's: copy/);
+    assert.deepEqual(rex.argv(), ['config', 'check', '--json', join(xdg, 'rex', 'init.lua')]);
+  });
+
+  it('asks Rex, so a module loaded without a literal require counts, and skips the config\'s print output', () => {
+    const init = 'local function use(n) pcall(require, n) end\nuse("rex-info")\n';
+    const r = cli(['doctor'], {
+      HOME: tempDir(),
+      XDG_CONFIG_HOME: rexConfig(BUNDLED_LUA, init),
+      REX_BIN: stubRexCheck(ALL, 'warning: rex plugin \'other\' not loaded: {\n\tdetail\n{ not json\n{"actions": 1}\n').bin,
+    });
+    assert.match(r.stdout, /^ok {4}Rex action installed \(Rex loads/m);
+  });
+
+  it('checks the file in REX_CONFIG when set', () => {
+    const custom = join(tempDir(), 'custom.lua');
+    writeFileSync(custom, '');
+    const rex = stubRexCheck(ALL);
+    cli(['doctor'], { HOME: tempDir(), XDG_CONFIG_HOME: rexConfig(BUNDLED_LUA), REX_CONFIG: custom, REX_BIN: rex.bin });
+    assert.deepEqual(rex.argv(), ['config', 'check', '--json', custom]);
+  });
+
+  it('falls back to the require line, and says why, when rex config check fails', () => {
+    const r = cli(['doctor'], { HOME: tempDir(), XDG_CONFIG_HOME: rexConfig(BUNDLED_LUA), REX_BIN: stubRexCheck(undefined).bin });
+    assert.match(r.stdout, /^ok {4}Rex action installed \(rex-info\.lua required from init\.lua\); rex config check could not tell: Error: the configuration has errors$/m);
+
+    const missing = cli(['doctor'], { HOME: tempDir(), XDG_CONFIG_HOME: rexConfig(BUNDLED_LUA, ''), REX_BIN: join(tempDir(), 'no-rex') });
+    assert.match(missing.stdout, /^warn {2}Rex action not installed: see README, "Rex action"; rex config check could not tell: spawn(Sync)? .*no-rex ENOENT$/m);
+  });
+
+  it('warns without asking Rex when rex-info.lua is not installed', () => {
+    const xdg = tempDir();
+    const rex = stubRexCheck(ALL);
+    const r = cli(['doctor'], { HOME: tempDir(), XDG_CONFIG_HOME: xdg, REX_BIN: rex.bin });
+    assert.match(r.stdout, /^warn {2}Rex action not installed: see README, "Rex action"$/m);
+    assert.deepEqual(rex.argv(), []);
   });
 });

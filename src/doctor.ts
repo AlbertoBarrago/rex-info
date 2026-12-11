@@ -2,10 +2,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gitEnv, remoteHost } from './git.js';
 import { openerCandidates, openerFrom, rexNvimBin, which } from './open.js';
 import { readSavedOpener } from './openerStore.js';
 import { findLsof } from './procs.js';
+import { rexBin } from './rex.js';
 import { SKILL_SOURCE, skillTarget } from './skill.js';
 
 type Level = 'ok' | 'warn' | 'fail';
@@ -35,6 +37,80 @@ function readText(path: string): string | { error: string } {
     return readFileSync(path, 'utf8');
   } catch (e) {
     return { error: (e as NodeJS.ErrnoException).code ?? (e as Error).message };
+  }
+}
+
+/** The Lua action shipped with this version, the copy `doctor` compares the installed one with. */
+const LUA_SOURCE = fileURLToPath(new URL('../rex/rex-info.lua', import.meta.url));
+
+/** The actions `show`, `hide` and `ctrl+b i` run. */
+const REX_ACTIONS = ['rex_info_show', 'rex_info_hide', 'rex_info_toggle'];
+
+/**
+ * The names of the actions Rex finds when it loads `init`, through `rex config check --json`.
+ * Asking Rex sees the module however init.lua loads it (`require`, a `pcall` wrapper, a helper),
+ * which a text match cannot. Lua `print` output from the config comes on stdout before the JSON.
+ */
+function rexActions(bin: string, init: string): { names: string[] } | { error: string } {
+  const r = spawnSync(bin, ['config', 'check', '--json', init], { encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (r.error) return { error: r.error.message.split('\n')[0]! };
+  if (r.status !== 0) return { error: r.stderr.trim().split('\n')[0] || `exit ${r.status}` };
+  // The config's own output may hold a line starting with `{` too: try each line that opens an
+  // object, and keep the first from which the rest of stdout parses as a report with actions.
+  let lastError = 'no JSON report';
+  for (let start = 0; start !== -1 && start < r.stdout.length; ) {
+    if (r.stdout[start] === '{') {
+      try {
+        const report = JSON.parse(r.stdout.slice(start)) as { actions?: Array<{ name?: unknown }> };
+        if (Array.isArray(report.actions)) return { names: report.actions.map((a) => a.name).filter((n): n is string => typeof n === 'string') };
+        lastError = 'no actions in its report';
+      } catch (e) {
+        lastError = `unreadable report: ${(e as Error).message}`;
+      }
+    }
+    const next = r.stdout.indexOf('\n', start);
+    start = next === -1 ? -1 : next + 1;
+  }
+  return { error: lastError };
+}
+
+/**
+ * Whether the Rex action is installed, loaded and current. Loaded is asked of Rex itself
+ * (`rexActions`); without a working rex it falls back to looking for `require("rex-info")` in
+ * init.lua, and says so. Current means equal to the bundled copy: an older one can miss an action
+ * or a fix (the `/usr/sbin` lsof path), and an edited one (REX_INFO_BIN, EXTRA_PATH) warns too,
+ * since doctor cannot tell an edit from an old copy.
+ */
+function checkRexAction(check: (level: Level, text: string) => void): void {
+  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'rex');
+  const luaFile = join(config, 'rex-info.lua');
+  if (!existsSync(luaFile)) {
+    check('warn', 'Rex action not installed: see README, "Rex action"');
+    return;
+  }
+  const init = process.env.REX_CONFIG || join(config, 'init.lua');
+  const asked = existsSync(init) ? rexActions(rexBin(), init) : { names: [] };
+  if ('names' in asked) {
+    const missing = REX_ACTIONS.filter((name) => !asked.names.includes(name));
+    check(
+      missing.length ? 'warn' : 'ok',
+      missing.length ? `Rex action not loaded by ${init} (missing ${missing.join(', ')}): see README, "Rex action"` : `Rex action installed (Rex loads ${REX_ACTIONS.join(', ')})`,
+    );
+  } else {
+    const text = readText(init);
+    const required = typeof text === 'string' && /require\s*\(?\s*["']rex-info["']/.test(text);
+    check(
+      required ? 'ok' : 'warn',
+      `${required ? 'Rex action installed (rex-info.lua required from init.lua)' : 'Rex action not installed: see README, "Rex action"'}; rex config check could not tell: ${asked.error}`,
+    );
+  }
+
+  const installed = readText(luaFile);
+  const bundled = readText(LUA_SOURCE);
+  if (typeof installed !== 'string') check('warn', `cannot read ${luaFile}: ${installed.error}`);
+  else if (typeof bundled !== 'string') check('warn', `cannot read the bundled ${LUA_SOURCE}: ${bundled.error}`);
+  else if (installed !== bundled) {
+    check('warn', `${luaFile} differs from this version's: copy rex/rex-info.lua again (keeping your REX_INFO_BIN or EXTRA_PATH edits), then rex config reload`);
   }
 }
 
@@ -104,24 +180,7 @@ export function doctor(): number {
     process.env.REX_BLOCK ? `inside a Rex pane (${process.env.REX_BLOCK})` : 'not inside a Rex pane',
   );
 
-  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'rex');
-  const luaFile = join(config, 'rex-info.lua');
-  const luaInstalled = existsSync(luaFile);
-  let required = false;
-  const init = join(config, 'init.lua');
-  if (existsSync(init)) required = /require\s*\(?\s*["']rex-info["']/.test(readFileSync(init, 'utf8'));
-  check(
-    luaInstalled && required ? 'ok' : 'warn',
-    luaInstalled && required ? 'Rex action installed (rex-info.lua required from init.lua)' : 'Rex action not installed: see README, "Rex action"',
-  );
-  if (luaInstalled && required) {
-    const lua = readText(luaFile);
-    if (typeof lua !== 'string') check('warn', `cannot read ${luaFile}: ${lua.error}`);
-    else if (!['rex_info_show', 'rex_info_hide'].every((name) => new RegExp(`name\\s*=\\s*["']${name}["']`).test(lua))) {
-      // rex-info show/hide need these two actions; a copy from before them only has the toggle.
-      check('warn', 'installed rex-info.lua is older than this CLI, copy rex/rex-info.lua again');
-    }
-  }
+  checkRexAction(check);
 
   const skill = skillTarget();
   if (!existsSync(skill)) {

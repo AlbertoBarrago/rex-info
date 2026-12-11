@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- `rex-info doctor` asks Rex which actions it loads (`rex config check --json`) instead of looking for `require("rex-info")` in `init.lua`, so an action loaded through a `pcall` wrapper or a helper no longer shows as not installed. It also warns when the installed `rex-info.lua` differs from this version's, which catches an old copy missing a fix (such as `/usr/sbin` for lsof), not only one missing `rex_info_show`/`rex_info_hide`.
+
 ## [0.5.0] - 2026-12-11
 
 Where the repository and its PR stand: the operation in progress, the stashes, the review and conflicts.
