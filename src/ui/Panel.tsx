@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink';
 import { ago, diffStat, fileLabel, KIND_MARK, oneLine, safe, toolLabel } from '../format.js';
-import { describePrError } from '../pr.js';
+import { describePrError, prLabel } from '../pr.js';
 import type { GitInfo } from '../snapshot.js';
 import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../types.js';
 import {
@@ -289,15 +289,17 @@ function Pr({ pr, failingLimit }: { pr: Section<PullRequest, PrError> | undefine
   const p = pr.data;
   const ch = p.checks;
   const total = ch.pass + ch.fail + ch.pending;
+  const label = prLabel(p);
   return (
     <Box flexDirection="column">
-      <Heading title="PR" extra={`#${p.number}`} />
+      <Heading title={label.kind} extra={label.ref} />
       <Text wrap="truncate">{safe(p.title)}</Text>
       <Text wrap="truncate">
         <Text color={prStateColor(p)} bold>
-          {p.isDraft ? 'DRAFT' : p.state}
+          {p.isDraft ? 'DRAFT' : safe(p.state)}
         </Text>
-        {total === 0 ? <Text dimColor> no checks</Text> : null}
+        {p.checksError ? <Text color={COLOR.warn}> {safe(p.checksError)}</Text> : null}
+        {total === 0 && !p.checksError ? <Text dimColor> no checks</Text> : null}
         {ch.pass > 0 ? <Text color={COLOR.ok}> ✔{ch.pass}</Text> : null}
         {ch.fail > 0 ? <Text color={COLOR.bad}> ✖{ch.fail}</Text> : null}
         {ch.pending > 0 ? <Text color={COLOR.warn}> ●{ch.pending}</Text> : null}

@@ -1,4 +1,4 @@
-import { describePrError } from './pr.js';
+import { describePrError, prLabel } from './pr.js';
 import { describeProcessesError } from './procs.js';
 import type { AgentActivity, AgentTool, ChangedFile, Endpoint, ProjectInfo, Step } from './types.js';
 
@@ -109,10 +109,12 @@ export function formatText(info: ProjectInfo, now = Date.now()): string {
   line('');
   if (info.pr.ok) {
     const pr = info.pr.data;
-    line(`PR #${pr.number} ${pr.title}`);
+    const label = prLabel(pr);
+    line(`${label.kind} ${label.ref} ${pr.title}`);
     line(`  ${pr.isDraft ? 'DRAFT' : pr.state}  ${pr.url}`);
     const ch = pr.checks;
-    line(`  checks: ${ch.pass} pass, ${ch.fail} fail, ${ch.pending} pending`);
+    if (pr.checksError) line(`  checks: ${pr.checksError}`);
+    else line(`  checks: ${ch.pass} pass, ${ch.fail} fail, ${ch.pending} pending`);
     for (const name of ch.failing) line(`    failing: ${name}`);
   } else {
     line(`PR        ${describePrError(info.pr.error)}`);

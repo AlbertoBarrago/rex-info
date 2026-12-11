@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { gitEnv, remoteHost } from './git.js';
 import { openerCandidates, openerFrom, rexNvimBin, which } from './open.js';
 import { readSavedOpener } from './openerStore.js';
 import { findLsof } from './procs.js';
@@ -63,6 +64,32 @@ export function doctor(): number {
     const auth = spawnSync(gh, ['auth', 'status'], { stdio: 'ignore', timeout: 10_000, env: { ...process.env, GH_PROMPT_DISABLED: '1' } });
     if (auth.error) check('warn', `gh auth status could not run: ${auth.error.message}`);
     else check(auth.status === 0 ? 'ok' : 'warn', auth.status === 0 ? 'gh is logged in' : 'gh is not logged in: run gh auth login for the PR section');
+  }
+
+  // glab only matters for GitLab remotes: its absence is a warning, like gh's.
+  const glab = which('glab');
+  if (!glab) {
+    check('warn', 'glab not in PATH: no merge requests for GitLab remotes (brew install glab)');
+  } else {
+    check('ok', `${versionOf(glab, ['--version'])} (${glab})`);
+    // Only the exit status is read: `glab auth status` can print token details. It is asked about one
+    // host: origin's in the current directory when that is not github.com, else glab's default. Without
+    // `--hostname` it may check every configured host, and one stale or unreachable login among them
+    // makes it slow and fail.
+    const origin = spawnSync('git', ['remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 5_000, env: gitEnv() });
+    const host = origin.status === 0 ? remoteHost(origin.stdout) : undefined;
+    const target = host !== undefined && host !== 'github.com' ? host : undefined;
+    const auth = spawnSync(glab, ['auth', 'status', ...(target ? ['--hostname', target] : [])], {
+      stdio: 'ignore',
+      timeout: 15_000,
+      env: { ...process.env, GLAB_NO_PROMPT: '1', GLAB_CHECK_UPDATE: 'false', GLAB_SEND_TELEMETRY: 'false' },
+    });
+    if (auth.error) check('warn', `glab auth status could not run: ${auth.error.message}`);
+    else
+      check(
+        auth.status === 0 ? 'ok' : 'warn',
+        auth.status === 0 ? `glab is logged in to ${target ?? 'its default host'}` : `glab is not logged in to ${target ?? 'its default host'}: run glab auth login --hostname ${target ?? '<host>'} for GitLab merge requests`,
+      );
   }
 
   const lsof = findLsof((name) => which(name), isExecutable);

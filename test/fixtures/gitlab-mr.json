@@ -1,0 +1,16 @@
+{
+  "id": 912345,
+  "iid": 17,
+  "project_id": 4242,
+  "title": "feat: merge request panel",
+  "state": "opened",
+  "draft": false,
+  "work_in_progress": false,
+  "web_url": "https://gitlab.example.com/team/app/-/merge_requests/17",
+  "source_branch": "feat/x",
+  "target_branch": "main",
+  "detailed_merge_status": "not_approved",
+  "has_conflicts": false,
+  "head_pipeline": { "id": 3183648764, "iid": 6, "project_id": 9001, "status": "failed", "source": "merge_request_event", "ref": "feat/x" },
+  "pipeline": { "id": 3183648764, "project_id": 9001, "status": "failed" }
+}

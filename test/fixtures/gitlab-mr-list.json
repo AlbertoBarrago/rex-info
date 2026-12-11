@@ -1,0 +1,4 @@
+[
+  { "id": 912345, "iid": 17, "title": "feat: merge request panel", "state": "opened", "source_branch": "feat/x" },
+  { "id": 912001, "iid": 9, "title": "feat: an older one", "state": "opened", "source_branch": "feat/x" }
+]

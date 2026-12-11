@@ -1,7 +1,7 @@
 import { withActivity, type ActivityOptions } from './activity.js';
 import { execRunner, type Runner } from './exec.js';
 import { findRepo, readCommits, readStatus, readWorktrees } from './git.js';
-import { readPr } from './pr.js';
+import { readChangeRequest } from './forge.js';
 import { readProcesses } from './procs.js';
 import { SCHEMA_VERSION, type PrError, type Processes, type ProcessesError, type ProjectInfo, type PullRequest, type Section } from './types.js';
 
@@ -39,7 +39,7 @@ export async function gitSnapshot(dir: string, runner: Runner = execRunner, now:
 export async function prSnapshot(info: GitInfo, runner: Runner = execRunner): Promise<Section<PullRequest, PrError>> {
   if (!info.repo.ok) return { ok: false, error: { kind: 'other', message: info.repo.error } };
   if (!info.status.ok) return { ok: false, error: { kind: 'other', message: info.status.error } };
-  return readPr(info.repo.data.root, info.status.data.branch, runner);
+  return readChangeRequest(info.repo.data.root, info.status.data.branch, runner);
 }
 
 /**
