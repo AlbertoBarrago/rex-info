@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-11
+
+Where the repository and its PR stand: the operation in progress, the stashes, the review and conflicts.
+
 ### Added
 
 - The header shows the operation git left in progress in the worktree (`MERGING`, `REBASING 3/7`, `APPLYING 2/5`, `CHERRY-PICKING`, `REVERTING`, `BISECTING`), read from the marker files in its git dir with no git process, and the stash count (`≡2`). `status --json` carries them as `status.data.operation` and `status.data.stashes` (`null` when unknown).
