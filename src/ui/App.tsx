@@ -232,23 +232,20 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
     const poll = setInterval(() => void refreshGit(), POLL_MS);
     const prPoll = setInterval(() => void refreshPr(), PR_POLL_MS);
     const procsPoll = setInterval(() => void refreshProcs(), PROCS_POLL_MS);
-    const clock = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => {
       alive.current = false;
       clearInterval(poll);
       clearInterval(prPoll);
       clearInterval(procsPoll);
-      clearInterval(clock);
       clearTimeout(statusTimer.current);
     };
   }, [refreshGit, refreshPr, refreshProcs]);
 
-  // The pulse trace scrolls by the second, so the clock speeds up while there is a pulse to draw.
+  // One clock, whose pace depends on the pulse: its trace scrolls by the second, the rest needs far less.
   const pulseShown = pulse !== undefined;
   useEffect(() => {
-    if (!pulseShown) return;
-    const fast = setInterval(() => setNow(Date.now()), PULSE_TICK_MS);
-    return () => clearInterval(fast);
+    const clock = setInterval(() => setNow(Date.now()), pulseShown ? PULSE_TICK_MS : TICK_MS);
+    return () => clearInterval(clock);
   }, [pulseShown]);
 
   // A saved opener that was refused is said once, at start.

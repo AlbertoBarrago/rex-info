@@ -123,10 +123,10 @@ export function bpm(history: PulseHistory, now: number): number {
   return Object.values(history.events).filter((e) => e.at > now - 60_000 && e.at <= now).length;
 }
 
-/** The newest call's time, for the section heading; undefined with none. */
-export function lastCall(history: PulseHistory): number | undefined {
-  const all = Object.values(history.events);
-  return all.length ? Math.max(...all.map((e) => e.at)) : undefined;
+/** The newest call up to `now`, for the section heading; undefined with none. A call stamped ahead of the panel's clock waits for it, as in `bpm`. */
+export function lastCall(history: PulseHistory, now: number): number | undefined {
+  const past = Object.values(history.events).filter((e) => e.at <= now);
+  return past.length ? Math.max(...past.map((e) => e.at)) : undefined;
 }
 
 /** Colours from the baseline up to the peak: the rex-info palette's green, yellow, pink, magenta. */

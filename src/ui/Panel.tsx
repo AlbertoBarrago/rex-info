@@ -551,7 +551,7 @@ function Pulse({ history, rows, columns, now }: { history: PulseHistory; rows: n
   const cols = Math.max(1, columns);
   const lines = brailleRows(ecgTrace(history, now, cols * 2, rows * 4), rows);
   const rate = bpm(history, now);
-  const last = lastCall(history);
+  const last = lastCall(history, now);
   const beat = rate > 0 && Math.floor(now / 1000) % 2 === 0;
   return (
     <Box marginTop={1} flexDirection="column">

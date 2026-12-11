@@ -158,6 +158,20 @@ describe('pulse: trace', () => {
     assert.equal(burst[10], 0);
   });
 
+  it('stays inside the canvas at the smallest height, with beats cut at both edges', () => {
+    // 2 text rows: 8 dot rows, baseline at 4; calls on the first and last dot.
+    const ys = ecgTrace(history(0, [first, NOW]), NOW, 20, 8);
+    assert.ok(ys.every((y) => y !== null && y >= 0 && y <= 7), String(ys));
+    assert.equal(ys[0], 1);
+    assert.equal(ys[19], 1);
+    const rows = brailleRows(ys, 2);
+    assert.deepEqual(rows.map((r) => [...r].length), [10, 10]);
+  });
+
+  it('drops a last odd point rather than drawing half a character', () => {
+    assert.deepEqual(brailleRows([3, 3, 3], 1).map((r) => [...r].length), [1]);
+  });
+
   it('ignores calls in the unknown part and calls outside the span', () => {
     const ys = ecgTrace(history(first + 12 * DOT_MS, [first + 10 * DOT_MS, first - 60_000, NOW + 5000]), NOW, 20, 12);
     assert.ok(ys.every((y) => y === null || y === 8));
@@ -174,8 +188,10 @@ describe('pulse: trace', () => {
   it('counts the calls of the last minute as bpm, and reports the newest call', () => {
     const h = history(0, [NOW - 70_000, NOW - 59_000, NOW - 1000, NOW + 1000]);
     assert.equal(bpm(h, NOW), 2);
-    assert.equal(lastCall(h), NOW + 1000);
-    assert.equal(lastCall(history(0, [])), undefined);
+    // A call stamped ahead of the clock is not the last one yet.
+    assert.equal(lastCall(h, NOW), NOW - 1000);
+    assert.equal(lastCall(h, NOW + 1000), NOW + 1000);
+    assert.equal(lastCall(history(0, []), NOW), undefined);
   });
 
   it('colours by height, faded on the older side', () => {
