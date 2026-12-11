@@ -121,6 +121,18 @@ describe('panel rendering', () => {
     assert.match(render({ pr: { ok: false, error: { kind: 'no-pr', branch: 'feat/panel' } } }), /no pull request for feat\/panel/);
   });
 
+  it('shows an operation in progress and the stashes on the branch line, and where an open PR stands', () => {
+    const base = info();
+    assert.ok(base.status.ok);
+    const busy = { ...base, status: { ok: true as const, data: { ...base.status.data, operation: { kind: 'rebase' as const, step: 3, total: 7 }, stashes: 2 } } };
+    const pr: Section<PullRequest, PrError> = { ok: true, data: { ...(PR.data as PullRequest), conflicts: true, review: 'changes-requested' } };
+    const out = render({ info: busy, pr, width: 60 });
+    assert.match(out, /REBASING 3\/7 feat\/panel ≡2 origin\/feat\/panel/);
+    assert.match(out, /OPEN ✔5 ✖1 ●2 conflicts changes/);
+    const quiet = render({ info: { ...base, status: { ok: true as const, data: { ...base.status.data, stashes: 0 } } }, pr: { ok: true, data: { ...(PR.data as PullRequest), state: 'MERGED', review: 'approved' } } });
+    assert.doesNotMatch(quiet, /≡|approved/);
+  });
+
   it('names a GitLab merge request MR !n, and says why its checks are unknown', () => {
     const mr: Section<PullRequest, PrError> = { ok: true, data: { ...PR.data, forge: 'gitlab', number: 17 } as PullRequest };
     const out = render({ pr: mr });

@@ -142,6 +142,21 @@ describe('text output', () => {
     assert.match(out, /upstream {2}origin\/main {2}ahead\/behind unknown/);
     assert.match(out, /line counts unavailable: bad object x/);
   });
+
+  it('shows the operation in progress, the stash count, and where an open PR stands', async () => {
+    const info = await snapshot(repo({ 'a.txt': '1\n' }), { pr: false });
+    assert.ok(info.status.ok);
+    const st = { ...info.status.data, operation: { kind: 'rebase' as const, step: 3, total: 7 }, stashes: 2 };
+    const pr = { forge: 'github' as const, number: 4, title: 't', state: 'OPEN', url: 'u', isDraft: false, checks: { pass: 0, fail: 0, pending: 0, failing: [] }, conflicts: true, review: 'changes-requested' as const };
+    const out = formatText({ ...info, status: { ok: true, data: st }, pr: { ok: true, data: pr } });
+    assert.match(out, /^state {5}REBASING 3\/7$/m);
+    assert.match(out, /^stashes {3}2$/m);
+    assert.match(out, /^ {2}conflicts, changes requested$/m);
+    const unknown = formatText({ ...info, status: { ok: true, data: { ...st, stashes: null } }, pr: { ok: true, data: { ...pr, state: 'MERGED' } } });
+    assert.match(unknown, /^stashes {3}unknown \(git stash list failed\)$/m);
+    // A merged PR's review and conflicts say nothing about the branch today.
+    assert.doesNotMatch(unknown, /conflicts/);
+  });
 });
 
 describe('timeouts', () => {

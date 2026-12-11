@@ -53,6 +53,22 @@ export interface GitStatus {
   files: ChangedFile[];
   /** Why the line counts are missing, when `git diff --numstat` failed. The file list is still valid. */
   countsError?: string;
+  /** A merge, rebase, cherry-pick, revert, `git am` or bisect left in progress in this worktree. */
+  operation?: GitOperation;
+  /** How many stash entries the repository holds; null when `git stash list` failed (unknown, not zero). */
+  stashes?: number | null;
+}
+
+/**
+ * An operation git stopped in the middle of, read from the marker files it
+ * leaves in the worktree's git dir. `step` and `total` are set for a rebase
+ * or `git am` (`3/7`: on the third of seven steps; a rebase counts every
+ * todo command, `exec` and `break` included).
+ */
+export interface GitOperation {
+  kind: 'rebase' | 'am' | 'merge' | 'cherry-pick' | 'revert' | 'bisect';
+  step?: number;
+  total?: number;
 }
 
 export interface Commit {
@@ -111,6 +127,14 @@ export interface PullRequest {
   checks: CheckSummary;
   /** Why the checks could not be read (GitLab: the pipeline's jobs). `checks` is then empty, not "no checks". */
   checksError?: string;
+  /**
+   * Where the review stands, when the forge says: GitHub's `reviewDecision`;
+   * GitLab's `detailed_merge_status` (`not_approved`, `requested_changes`),
+   * which never says `approved`. Absent when no review is required or unknown.
+   */
+  review?: 'approved' | 'changes-requested' | 'review-required';
+  /** True when the branch conflicts with its base; absent while the forge has not computed it. */
+  conflicts?: boolean;
 }
 
 /** Why the PR section has no PR to show. Each case is shown differently. */

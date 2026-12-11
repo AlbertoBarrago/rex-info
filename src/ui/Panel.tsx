@@ -1,5 +1,5 @@
 import { Box, Text } from 'ink';
-import { ago, diffStat, fileLabel, KIND_MARK, oneLine, safe, toolLabel } from '../format.js';
+import { ago, diffStat, fileLabel, KIND_MARK, oneLine, operationLabel, safe, toolLabel } from '../format.js';
 import { describePrError, prLabel } from '../pr.js';
 import type { GitInfo } from '../snapshot.js';
 import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../types.js';
@@ -114,10 +114,17 @@ function Header({ info, refreshing, prLoading }: Pick<PanelProps, 'info' | 'refr
       <Text wrap="truncate">
         {branch !== undefined ? (
           <>
+            {/* The operation first: a long branch name truncates the end of the line, never this. */}
+            {st?.operation ? (
+              <Text color={COLOR.warn} bold>
+                {operationLabel(st.operation)}{' '}
+              </Text>
+            ) : null}
             <Text color={COLOR.accent2} bold>
               {safe(branch)}
             </Text>
             {st?.unborn ? <Text dimColor> no commits yet</Text> : null}
+            {st?.stashes ? <Text dimColor> ≡{st.stashes}</Text> : st?.stashes === null ? <Text dimColor> ≡?</Text> : null}
             {st?.upstream ? (
               <Text dimColor>
                 {' '}
@@ -259,6 +266,13 @@ function Commits({ info, limit, now }: { info: GitInfo; limit: number; now: numb
   );
 }
 
+/** Short words for the review, so the state line keeps room for the checks in a narrow pane. */
+const REVIEW_STYLE: Record<NonNullable<PullRequest['review']>, { word: string; color: string }> = {
+  approved: { word: 'approved', color: COLOR.ok },
+  'changes-requested': { word: 'changes', color: COLOR.bad },
+  'review-required': { word: 'review', color: COLOR.warn },
+};
+
 function prStateColor(pr: PullRequest): string {
   if (pr.isDraft) return 'gray';
   if (pr.state === 'MERGED') return COLOR.accent2;
@@ -303,6 +317,9 @@ function Pr({ pr, failingLimit }: { pr: Section<PullRequest, PrError> | undefine
         {ch.pass > 0 ? <Text color={COLOR.ok}> ✔{ch.pass}</Text> : null}
         {ch.fail > 0 ? <Text color={COLOR.bad}> ✖{ch.fail}</Text> : null}
         {ch.pending > 0 ? <Text color={COLOR.warn}> ●{ch.pending}</Text> : null}
+        {/* After the checks: in a narrow pane the line truncates these words, never a failed check. */}
+        {p.state === 'OPEN' && p.conflicts ? <Text color={COLOR.bad}> conflicts</Text> : null}
+        {p.state === 'OPEN' && p.review ? <Text color={REVIEW_STYLE[p.review].color}> {REVIEW_STYLE[p.review].word}</Text> : null}
       </Text>
       {ch.failing.slice(0, failingLimit).map((name, i) => (
         <Text key={`${i}:${name}`} color={COLOR.bad} wrap="truncate">

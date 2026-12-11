@@ -89,7 +89,7 @@ gh runs with `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1` and `LC_ALL=C`. g
 
 ### D5. PR checks
 
-`statusCheckRollup` mixes CheckRuns (`status`, `conclusion`) and commit StatusContexts (`state`). Passed: `SUCCESS`, `NEUTRAL`, `SKIPPED`. Failed: `FAILURE`, `ERROR`, `CANCELLED`, `TIMED_OUT`, `ACTION_REQUIRED`, `STARTUP_FAILURE`. Everything else, including any CheckRun not `COMPLETED` and `STALE`, is pending. On a detached HEAD gh is not asked at all. A branch named like a PR number (`42`, `#42`, `+42`: gh strips `#` and reads a signed integer) is picked with `gh pr list --head=<branch> --state all --json number,state,isCrossRepository` (an open PR before a closed or merged one, this repository's before a fork's branch of the same name), then read with `gh pr view <number>`, because the list does not page through more than 100 checks. Close to `gh pr view <branch>`, not identical: gh also skips closed history when the head is the default branch. Other names cannot be mistaken (git refuses `-` at the start and `:`), so they keep the plain view.
+`statusCheckRollup` mixes CheckRuns (`status`, `conclusion`) and commit StatusContexts (`state`). Passed: `SUCCESS`, `NEUTRAL`, `SKIPPED`. Failed: `FAILURE`, `ERROR`, `CANCELLED`, `TIMED_OUT`, `ACTION_REQUIRED`, `STARTUP_FAILURE`. Everything else, including any CheckRun not `COMPLETED` and `STALE`, is pending. The same call reads `reviewDecision` (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`; empty when no review is required) and `mergeable` (`CONFLICTING`, `MERGEABLE`; `UNKNOWN` while GitHub computes it, left out). On GitLab, `detailed_merge_status` gives `not_approved` and `requested_changes` (it has no approved state) and `conflict`, and `has_conflicts` is read only when that status is not still being computed (`unchecked`, `checking`, `preparing`, `approvals_syncing`). The panel shows both only while the PR is open. On a detached HEAD gh is not asked at all. A branch named like a PR number (`42`, `#42`, `+42`: gh strips `#` and reads a signed integer) is picked with `gh pr list --head=<branch> --state all --json number,state,isCrossRepository` (an open PR before a closed or merged one, this repository's before a fork's branch of the same name), then read with `gh pr view <number>`, because the list does not page through more than 100 checks. Close to `gh pr view <branch>`, not identical: gh also skips closed history when the head is the default branch. Other names cannot be mistaken (git refuses `-` at the start and `:`), so they keep the plain view.
 
 Checks that cannot be read do not fail the section: on GitLab the MR is the answer and its jobs a second call, so a failing jobs call keeps the MR and sets `checksError`, shown where the counts would be instead of "no checks".
 
@@ -209,6 +209,22 @@ The PR section also reads GitLab merge requests, through glab, the way it reads 
 - **Environment**: `GLAB_NO_PROMPT=1`, `GLAB_CHECK_UPDATE=false`, `GLAB_SEND_TELEMETRY=false`, `GLAB_NOTIFY_SKILL_UPDATES=false`, `NO_COLOR=1`, `LC_ALL=C`, same 20 s timeout as gh. Three calls per refresh with a pipeline (list, view, jobs; more for a pipeline over 100 jobs), at most once a minute.
 - **doctor**: only the exit status of `glab auth status --hostname <origin host>` (current directory; glab's default host when origin is github.com or missing). Without `--hostname` it may check every configured host, and one stale or unreachable login among them makes it slow (over 10 s) and fail.
 - **Schema**: `forge`, `checksError`, the `glab-*` error kinds and `host` on `not-github` are additions, so `schemaVersion` stays 1. A consumer that rejects unknown `kind` values meets them only on GitLab repositories, which gave no PR at all before.
+
+### D17. Operation in progress and stashes
+
+`readOperation` reads the files git leaves in the worktree's own git dir (`gitDir`, not `commonDir`: each worktree has its own merge or rebase), with no git process, since it runs on every refresh. One label when several apply (a conflicted merge inside `rebase --rebase-merges`, a bisect under anything), in this order:
+
+- rebase, merge backend (`rebase-merge/`): the step counts the commands in `done` against those plus the ones in `git-rebase-todo`, comments and blank lines left out, so `--edit-todo` shows at once (git recomputes `end` only when it resumes); `exec` and `break` are steps too. Without those files, `msgnum`/`end`.
+- rebase, apply backend, and `git am` (`rebase-apply/`, `am` when it holds `applying`): `next`/`last`.
+- merge (`MERGE_HEAD`).
+- cherry-pick or revert: `CHERRY_PICK_HEAD`/`REVERT_HEAD`, else the first command of `sequencer/todo` (a sequence whose conflict was committed by hand clears the head file but still waits for `--continue`). With the reftable backend those heads are refs, not files: a single stopped cherry-pick or revert there is not seen, as reading refs would cost a git process per refresh.
+- bisect (`BISECT_LOG`).
+
+Counters must be whole numbers with `1 <= step <= total` (`git am` reads 6/5 between its last patch and its cleanup); otherwise the operation shows without its step.
+
+The stash count is `git stash list --no-show-signature --format=%H` in parallel with `git status`, counting only object ids (a config can make git print more), through the runner directly: a failure leaves `stashes` null (unknown, like ahead/behind) instead of failing the status section. Both refresh with the rest: the watcher sees `refs/stash` and the files at the top of the git dirs, and the 5 s poll covers the files inside `rebase-merge/` and `sequencer/`.
+
+GitLab conflicts (D16 reads the MR): `detailed_merge_status` `conflict` is a conflict; otherwise `has_conflicts` counts only once GitLab has finished checking (not while `unchecked`, `checking`, `preparing`, `approvals_syncing`, nor when the deprecated `merge_status`, absent from glab's JSON, says a recheck runs) and not with `commits_status`, where it is also set for a missing or empty source branch. The panel puts these words after the checks, so a narrow pane truncates them before a failed check.
 
 ## Exit codes
 

@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- The header shows the operation git left in progress in the worktree (`MERGING`, `REBASING 3/7`, `APPLYING 2/5`, `CHERRY-PICKING`, `REVERTING`, `BISECTING`), read from the marker files in its git dir with no git process, and the stash count (`≡2`). `status --json` carries them as `status.data.operation` and `status.data.stashes` (`null` when unknown).
+- The PR line shows, while the PR or MR is open, whether it conflicts with its base and where its review stands (`approved`, `changes`, `review`): from gh's `reviewDecision` and `mergeable` in the same call, and from GitLab's `detailed_merge_status` and `has_conflicts`. `status --json`: `pr.data.review`, `pr.data.conflicts`. Additive: schema 1 still holds.
+
 ### Fixed
 
 - A branch named like a PR number (`42`, `#42`, `+42`) no longer shows that PR: gh reads such a selector as a number, so these branches are picked with `gh pr list --head` (an open PR before a closed one, this repository's before a fork's) and then read by number, so every check is counted.
