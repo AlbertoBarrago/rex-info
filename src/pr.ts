@@ -99,27 +99,49 @@ export async function readPr(cwd: string, branch: string | undefined, runner: Ru
   }
 }
 
-/** Branch names `gh pr view` would take for a PR number. */
-const NUMERIC_BRANCH = /^#?[0-9]+$/;
+/** Branch names `gh pr view` would take for a PR number: gh strips a leading `#` and reads a signed integer. */
+const NUMERIC_BRANCH = /^#?[+-]?[0-9]+$/;
+
+/** What `gh pr list --head` needs to say to pick a PR. */
+const HEAD_FIELDS = 'number,state,isCrossRepository';
 
 /**
- * Picks what `gh pr view <branch>` would show from `gh pr list --head
- * --state all` (newest first): the open PR, else the newest.
+ * The number of the PR to show for a head branch, from `gh pr list --head
+ * --state all` (newest first), or undefined when there is none. An open PR
+ * before a closed or merged one, and within each, one from this repository
+ * before a fork's branch of the same name (the checkout is of this
+ * repository). Close to what `gh pr view <branch>` picks, not identical:
+ * gh also skips closed history when the head is the default branch.
  */
-export function pickHeadPr(json: string): string | undefined {
+export function pickHeadPr(json: string): number | undefined {
   const list = JSON.parse(json) as unknown;
   if (!Array.isArray(list)) throw new Error('unexpected output from gh pr list');
-  const prs = list as Array<Record<string, unknown>>;
-  const pick = prs.find((p) => p?.state === 'OPEN') ?? prs[0];
-  return pick === undefined ? undefined : JSON.stringify(pick);
+  const prs = (list as Array<Record<string, unknown> | null>).filter((p): p is Record<string, unknown> => typeof p?.number === 'number');
+  const rank = (p: Record<string, unknown>): number => (p.state === 'OPEN' ? 0 : 2) + (p.isCrossRepository === true ? 1 : 0);
+  // A stable sort keeps gh's newest-first order within each rank.
+  const best = [...prs].sort((a, b) => rank(a) - rank(b))[0];
+  return best?.number as number | undefined;
 }
 
+/**
+ * A branch named like a PR number: picked by head with `gh pr list`, then read
+ * by number with `gh pr view`, which, unlike the list, pages through every
+ * check.
+ */
 async function readPrByHead(branch: string, opts: ExecOptions, runner: Runner): Promise<Section<PullRequest, PrError>> {
-  const r = await runner('gh', ['pr', 'list', `--head=${branch}`, '--state', 'all', '--limit', '20', '--json', PR_FIELDS], opts);
+  const list = await runner('gh', ['pr', 'list', `--head=${branch}`, '--state', 'all', '--limit', '50', '--json', HEAD_FIELDS], opts);
+  if (list.code !== 0 || list.error) return { ok: false, error: classifyGhFailure(list, branch) };
+  let number: number | undefined;
+  try {
+    number = pickHeadPr(list.stdout);
+  } catch (e) {
+    return { ok: false, error: { kind: 'other', message: `cannot read gh output: ${(e as Error).message}` } };
+  }
+  if (number === undefined) return { ok: false, error: { kind: 'no-pr', branch } };
+  const r = await runner('gh', ['pr', 'view', String(number), '--json', PR_FIELDS], opts);
   if (r.code !== 0 || r.error) return { ok: false, error: classifyGhFailure(r, branch) };
   try {
-    const pick = pickHeadPr(r.stdout);
-    return pick === undefined ? { ok: false, error: { kind: 'no-pr', branch } } : { ok: true, data: parsePr(pick) };
+    return { ok: true, data: parsePr(r.stdout) };
   } catch (e) {
     return { ok: false, error: { kind: 'other', message: `cannot read gh output: ${(e as Error).message}` } };
   }

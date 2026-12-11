@@ -84,34 +84,48 @@ describe('pull request', () => {
     assert.equal(pr.error.kind, 'other');
   });
 
-  it('looks up a branch named like a PR number by head, never as that PR', async () => {
-    const pr42 = JSON.parse(fixture('pr-mixed-checks.json')) as Record<string, unknown>;
-    for (const branch of ['42', '#42']) {
-      const runner = fake({ code: 0, stdout: JSON.stringify([{ ...pr42, number: 7 }]), stderr: '' });
+  it('looks up a branch named like a PR number by head, never as that PR, then reads that PR by number', async () => {
+    for (const branch of ['42', '#42', '+42', '#-42']) {
+      const calls: Array<readonly string[]> = [];
+      const runner: Runner = async (_program, args) => {
+        calls.push(args);
+        return args[1] === 'list'
+          ? { code: 0, stdout: JSON.stringify([{ number: 7, state: 'OPEN', isCrossRepository: false }]), stderr: '' }
+          : { code: 0, stdout: fixture('pr-mixed-checks.json'), stderr: '' };
+      };
       const pr = await readPr('/repo', branch, runner);
-      assert.deepEqual(runner.calls, [{ program: 'gh', args: ['pr', 'list', `--head=${branch}`, '--state', 'all', '--limit', '20', '--json', PR_FIELDS] }]);
-      assert.ok(pr.ok);
-      assert.equal(pr.data.number, 7);
+      assert.deepEqual(calls, [
+        ['pr', 'list', `--head=${branch}`, '--state', 'all', '--limit', '50', '--json', 'number,state,isCrossRepository'],
+        // By number: gh pr view pages through every check, gh pr list does not.
+        ['pr', 'view', '7', '--json', PR_FIELDS],
+      ]);
+      assert.ok(pr.ok, branch);
     }
     const none = await readPr('/repo', '42', fake({ code: 0, stdout: '[]', stderr: '' }));
     assert.ok(!none.ok);
     assert.deepEqual(none.error, { kind: 'no-pr', branch: '42' });
   });
 
-  it('picks the open PR of a head before a newer merged one, as gh pr view does', () => {
-    const list = [
-      { number: 9, state: 'MERGED' },
-      { number: 5, state: 'OPEN' },
+  it("picks an open PR before a newer merged one, and this repository's before a fork's", () => {
+    assert.equal(pickHeadPr(JSON.stringify([{ number: 9, state: 'MERGED' }, { number: 5, state: 'OPEN' }])), 5);
+    assert.equal(pickHeadPr(JSON.stringify([{ number: 9, state: 'MERGED' }])), 9);
+    const forks = [
+      { number: 12, state: 'OPEN', isCrossRepository: true },
+      { number: 8, state: 'OPEN', isCrossRepository: false },
     ];
-    assert.equal((JSON.parse(pickHeadPr(JSON.stringify(list))!) as { number: number }).number, 5);
-    assert.equal((JSON.parse(pickHeadPr(JSON.stringify([list[0]]))!) as { number: number }).number, 9);
+    assert.equal(pickHeadPr(JSON.stringify(forks)), 8);
+    assert.equal(pickHeadPr(JSON.stringify([forks[0]])), 12);
+    assert.equal(pickHeadPr('[]'), undefined);
     assert.throws(() => pickHeadPr('{}'), /unexpected output/);
   });
 
-  it('keeps the plain view for names that only contain digits', async () => {
-    const runner = fake({ code: 0, stdout: fixture('pr-mixed-checks.json'), stderr: '' });
-    await readPr('/repo', 'fix-42', runner);
-    assert.equal(runner.calls[0]?.args[1], 'view');
+  it('keeps the plain view for names with letters around their digits', async () => {
+    for (const branch of ['fix-42', '42a', 'v1.2']) {
+      const runner = fake({ code: 0, stdout: fixture('pr-mixed-checks.json'), stderr: '' });
+      await readPr('/repo', branch, runner);
+      assert.equal(runner.calls[0]?.args[1], 'view', branch);
+      assert.equal(runner.calls[0]?.args[2], branch);
+    }
   });
 
   it('does not ask gh on a detached HEAD', async () => {
