@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+GitLab merge requests in the PR section.
+
 ### Added
 
 - GitLab merge requests in the PR section, through glab: the newest open MR of the branch (`MR !12`; one from the project itself before a fork's branch of the same name), with every job of its head pipeline counted as checks (failed or canceled jobs allowed to fail and optional manual jobs count as passed, required manual jobs as pending). The forge is picked from origin's host with nothing to configure: `github.com` uses gh, a host named `gitlab` glab first, any other host gh first; when one tool cannot tell (missing, unknown host, gh logged out) the other is asked. glab runs with prompts, update checks and telemetry off, and holds its own token: the README explains how to log it in with a `read_api` token, kept in the keychain.
@@ -13,6 +17,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - `not-github` now reads "no GitHub or GitLab remote", or names origin's host when neither gh nor glab knows it, with the `glab auth login --hostname` line to run.
+- `--help` names the agents in the panel, the `p` key and `$CLAUDE_CONFIG_DIR/skills` as the skill install default.
 
 ## [0.3.0] - 2026-12-09
 
