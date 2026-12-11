@@ -1,19 +1,15 @@
 import type { Processes, ProcessesError, PulseEvent, Section } from '../types.js';
 
 /**
- * The pulse chart: Claude Code agents' tool calls over the last minutes, one
- * column per `PULSE_BUCKET_MS`, newest on the right. Pure functions, so the
+ * The pulse chart: Claude Code agents' tool calls drawn as a heart monitor's
+ * trace, one beat per call, newest on the right. Pure functions, so the
  * panel stays a function of its props and tests need no clock.
  */
 
-/** Width of one column. */
-export const PULSE_BUCKET_MS = 10_000;
 /** Bar rows at most: taller adds nothing a glance needs. */
 export const MAX_PULSE_ROWS = 6;
 /** Bar rows at least: below this the section is not drawn. */
 export const MIN_PULSE_ROWS = 2;
-/** The eight heights a cell can show, lowest first. */
-const BLOCKS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'] as const;
 
 /**
  * What the panel keeps between process reads. Each read sees only a
@@ -52,62 +48,111 @@ export function mergePulse(prev: PulseHistory | undefined, procs: Section<Proces
   return { since, seenAt: now, events };
 }
 
-/** One column: calls of the sessions and of their subagents, or null where nothing is known. */
-export type PulseColumn = { main: number; sub: number } | null;
+/** Time per dot column of the trace: a monitor shows a short span, so single beats stay apart. */
+export const DOT_MS = 1000;
 
 /**
- * `count` columns ending with the one that holds `now`. Columns are aligned
- * to `PULSE_BUCKET_MS`, so the chart moves one column at a time. A column
- * is unknown when it starts before the history's `since`: a partly covered
- * one could show a flat line for calls that were never read.
+ * The ECG trace of the last `dots` seconds: the height of the line in each
+ * dot column, in dot rows from the top (`height` of them), null where
+ * nothing is known (before the history's `since`). Every call is a beat on a
+ * flat baseline: a small P bump, a Q dip, the R spike, an S dip and a T hump.
+ * One call reaches 85% of the height above the baseline, a burst in the same second the top;
+ * where beats overlap the higher point wins on the way up, the lower on the
+ * way down. The last column is the current second.
  */
-export function pulseColumns(history: PulseHistory, now: number, count: number): PulseColumn[] {
-  const end = (Math.floor(now / PULSE_BUCKET_MS) + 1) * PULSE_BUCKET_MS;
-  const first = end - count * PULSE_BUCKET_MS;
-  const cols: PulseColumn[] = Array.from({ length: count }, (_, i) => (first + i * PULSE_BUCKET_MS >= history.since ? { main: 0, sub: 0 } : null));
+export function ecgTrace(history: PulseHistory, now: number, dots: number, height: number): Array<number | null> {
+  // Three dot rows under the baseline hold the Q and S dips.
+  const base = Math.max(1, height - 4);
+  const start = (Math.floor(now / DOT_MS) + 1) * DOT_MS - dots * DOT_MS;
+  const y: Array<number | null> = Array.from({ length: dots }, (_, x) => (start + x * DOT_MS >= history.since ? base : null));
+  const counts = new Array<number>(dots).fill(0);
   for (const e of Object.values(history.events)) {
-    const i = Math.floor((e.at - first) / PULSE_BUCKET_MS);
-    const col = i >= 0 && i < count ? cols[i] : undefined;
-    if (col) col[e.subagent ? 'sub' : 'main']++;
+    const x = Math.floor((e.at - start) / DOT_MS);
+    if (x >= 0 && x < dots && y[x] !== null) counts[x]!++;
   }
-  return cols;
+  const set = (x: number, v: number): void => {
+    const cur = x >= 0 && x < dots ? y[x] : null;
+    if (cur === null || cur === undefined) return;
+    y[x] = v < base ? Math.min(cur, v) : cur === base ? Math.min(height - 1, v) : cur;
+  };
+  for (let x = 0; x < dots; x++) {
+    if (!counts[x]) continue;
+    const amp = Math.max(1, Math.round(base * Math.min(1, 0.85 + 0.1 * (counts[x]! - 1))));
+    set(x - 4, base - 1);
+    set(x - 3, base - 1);
+    set(x - 1, base + 1);
+    set(x, base - amp);
+    set(x + 1, base + 3);
+    set(x + 3, base - 1);
+    set(x + 4, base - 2);
+    set(x + 5, base - 1);
+  }
+  return y;
 }
 
-/** How a cell is drawn: a bar of the session or its subagents, the flat line, or nothing known. */
-export type PulseTone = 'main' | 'sub' | 'flat' | 'none';
-
-export interface PulseCell {
-  ch: string;
-  tone: PulseTone;
-}
+/** Braille dot bits by [column][row] inside one 2x4 cell. */
+const BRAILLE = [
+  [0x01, 0x02, 0x04, 0x40],
+  [0x08, 0x10, 0x20, 0x80],
+] as const;
 
 /**
- * The columns as `rows` rows of cells, top row first. Heights are scaled to
- * the busiest column; any call shows at least the lowest block. An idle
- * column draws the flat line in the bottom row, an unknown one stays blank.
- * A bar takes the subagents' tone when they made most of its calls.
+ * The trace as `rows` text rows of braille, two dot columns per character,
+ * consecutive known points joined by vertical runs so the line never
+ * breaks. Empty cells are spaces. `ys` must hold `2 * columns` points.
  */
-export function pulseCells(cols: readonly PulseColumn[], rows: number): PulseCell[][] {
-  const peak = Math.max(1, ...cols.map((c) => (c ? c.main + c.sub : 0)));
-  const levels = rows * BLOCKS.length;
-  const grid: PulseCell[][] = Array.from({ length: rows }, () => []);
-  for (const c of cols) {
-    const n = c ? c.main + c.sub : 0;
-    const height = n > 0 ? Math.max(1, Math.round((n / peak) * levels)) : 0;
-    const tone: PulseTone = c === null ? 'none' : n === 0 ? 'flat' : c.sub > c.main ? 'sub' : 'main';
-    for (let r = 0; r < rows; r++) {
-      // Levels this row holds, counted from the bottom row up.
-      const fill = height - (rows - 1 - r) * BLOCKS.length;
-      if (tone === 'flat' && r === rows - 1) grid[r]!.push({ ch: '─', tone });
-      else if (fill <= 0 || tone === 'none' || tone === 'flat') grid[r]!.push({ ch: ' ', tone: 'none' });
-      else grid[r]!.push({ ch: BLOCKS[Math.min(fill, BLOCKS.length) - 1]!, tone });
-    }
+export function brailleRows(ys: ReadonlyArray<number | null>, rows: number): string[] {
+  const cols = Math.floor(ys.length / 2);
+  const bits = Array.from({ length: rows }, () => new Array<number>(cols).fill(0));
+  const dot = (x: number, y: number): void => {
+    if (y < 0 || y >= rows * 4) return;
+    bits[Math.floor(y / 4)]![Math.floor(x / 2)]! |= BRAILLE[x % 2]![y % 4]!;
+  };
+  for (let x = 0; x < cols * 2; x++) {
+    const v = ys[x];
+    if (v === null || v === undefined) continue;
+    const prev = x > 0 ? ys[x - 1] : null;
+    const from = prev === null || prev === undefined ? v : prev;
+    for (let y = Math.min(from, v); y <= Math.max(from, v); y++) dot(x, y);
   }
-  return grid;
+  return bits.map((row) => row.map((b) => (b === 0 ? ' ' : String.fromCharCode(0x2800 + b))).join(''));
+}
+
+/** Calls in the minute up to `now`: the beats per minute in the heading. */
+export function bpm(history: PulseHistory, now: number): number {
+  return Object.values(history.events).filter((e) => e.at > now - 60_000 && e.at <= now).length;
 }
 
 /** The newest call's time, for the section heading; undefined with none. */
 export function lastCall(history: PulseHistory): number | undefined {
   const all = Object.values(history.events);
   return all.length ? Math.max(...all.map((e) => e.at)) : undefined;
+}
+
+/** Colours from the baseline up to the peak: the rex-info palette's green, yellow, pink, magenta. */
+const HEIGHT_RAMP = ['#3ddc97', '#ffd75f', '#ff5f87', '#ff5fd7'] as const;
+/** The panel's background the older part of the trace fades towards. */
+const FADE_TO = '#1c1c24';
+/** Fade steps across the width: few, so a row is a handful of coloured runs. */
+const FADE_STEPS = 4;
+
+function hexMix(a: string, b: string, t: number): string {
+  const ch = (h: string, i: number) => parseInt(h.slice(1 + i * 2, 3 + i * 2), 16);
+  return `#${[0, 1, 2].map((i) => Math.round(ch(a, i) + (ch(b, i) - ch(a, i)) * t).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * The colour of the trace in text row `row` (of `rows`, top first) and
+ * character column `col` (of `cols`): by height, from green on the
+ * baseline to magenta at the top, faded towards the background on the
+ * older (left) side, in `FADE_STEPS` steps.
+ */
+export function traceColor(row: number, rows: number, col: number, cols: number): string {
+  const t = rows <= 1 ? 0 : 1 - row / (rows - 1);
+  const s = t * (HEIGHT_RAMP.length - 1);
+  const i = Math.min(HEIGHT_RAMP.length - 2, Math.floor(s));
+  const color = hexMix(HEIGHT_RAMP[i]!, HEIGHT_RAMP[i + 1]!, s - i);
+  const step = cols <= 1 ? FADE_STEPS - 1 : Math.min(FADE_STEPS - 1, Math.floor((col / cols) * FADE_STEPS));
+  // The newest quarter at full strength, the oldest at about a third.
+  return hexMix(FADE_TO, color, 0.35 + (0.65 * step) / (FADE_STEPS - 1));
 }

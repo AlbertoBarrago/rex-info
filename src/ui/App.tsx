@@ -31,8 +31,10 @@ export const PR_POLL_MS = 60_000;
  * changed the worktree paths, and on `r`.
  */
 export const PROCS_POLL_MS = 10_000;
-/** Clock for the relative commit dates, process ages and the pulse chart, which moves one column per 10 s. */
-const TICK_MS = 5_000;
+/** Clock for the relative commit dates and process ages. */
+const TICK_MS = 15_000;
+/** Clock while the pulse chart is shown: its trace moves one dot per second, and the heart beats. */
+const PULSE_TICK_MS = 1_000;
 /** How long a status message stays before the key bar comes back. */
 const STATUS_MS = 6_000;
 
@@ -240,6 +242,14 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
       clearTimeout(statusTimer.current);
     };
   }, [refreshGit, refreshPr, refreshProcs]);
+
+  // The pulse trace scrolls by the second, so the clock speeds up while there is a pulse to draw.
+  const pulseShown = pulse !== undefined;
+  useEffect(() => {
+    if (!pulseShown) return;
+    const fast = setInterval(() => setNow(Date.now()), PULSE_TICK_MS);
+    return () => clearInterval(fast);
+  }, [pulseShown]);
 
   // A saved opener that was refused is said once, at start.
   useEffect(() => {

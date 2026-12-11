@@ -21,8 +21,7 @@ import {
   type AgentRow,
   viewportStart,
 } from './model.js';
-import { lastCall, PULSE_BUCKET_MS, pulseCells, pulseColumns, type PulseHistory, type PulseTone } from './pulse.js';
-import { PULSE_WINDOW_MS } from '../activity.js';
+import { bpm, brailleRows, ecgTrace, lastCall, traceColor, type PulseHistory } from './pulse.js';
 
 /** The rex-scry / rex-usage palette, so the Rex panels look like one family. */
 export const COLOR = {
@@ -541,27 +540,33 @@ function Agents({ info, processes, rows, now }: { info: GitInfo; processes: Sect
   );
 }
 
-const PULSE_COLOR: Record<PulseTone, string | undefined> = { main: COLOR.ok, sub: COLOR.accent2, flat: COLOR.frame, none: undefined };
-
 /**
- * The agents' tool calls as a scrolling bar chart, newest on the right: one
- * column per 10 s, a flat line while idle, blank where nothing is known.
- * `columns` is the room inside the panel's padding.
+ * The agents' tool calls as a heart monitor's trace, newest on the right:
+ * one beat per call, one dot column per second, coloured by height and
+ * faded on the older side, blank where nothing is known. The heart beats
+ * while there were calls in the last minute. `columns` is the room inside
+ * the panel's padding.
  */
 function Pulse({ history, rows, columns, now }: { history: PulseHistory; rows: number; columns: number; now: number }) {
-  const count = Math.max(1, Math.min(columns, PULSE_WINDOW_MS / PULSE_BUCKET_MS));
-  const cols = pulseColumns(history, now, count);
-  const calls = cols.reduce((n, c) => n + (c ? c.main + c.sub : 0), 0);
+  const cols = Math.max(1, columns);
+  const lines = brailleRows(ecgTrace(history, now, cols * 2, rows * 4), rows);
+  const rate = bpm(history, now);
   const last = lastCall(history);
-  const span = `${Math.round((count * PULSE_BUCKET_MS) / 60_000) || 1}m`;
-  const extra = `${calls} calls/${span}${last !== undefined ? ` · last ${ago(now - last)}` : ''}`;
+  const beat = rate > 0 && Math.floor(now / 1000) % 2 === 0;
   return (
     <Box marginTop={1} flexDirection="column">
-      <Heading title="PULSE" extra={extra} />
-      {pulseCells(cols, rows).map((row, r) => (
+      <Text wrap="truncate">
+        <Text color={beat ? COLOR.bad : COLOR.frame}>♥</Text>{' '}
+        <Text bold color={COLOR.accent}>
+          PULSE
+        </Text>{' '}
+        <Text color={COLOR.name}>{rate} bpm</Text>
+        {last !== undefined ? <Text dimColor> · last {ago(now - last)}</Text> : null}
+      </Text>
+      {lines.map((line, r) => (
         <Text key={r} wrap="truncate">
-          {runs(row).map((run, i) => (
-            <Text key={i} color={PULSE_COLOR[run.tone]}>
+          {runs(line, (col) => traceColor(r, rows, col, cols)).map((run, i) => (
+            <Text key={i} color={run.color}>
               {run.text}
             </Text>
           ))}
@@ -571,14 +576,15 @@ function Pulse({ history, rows, columns, now }: { history: PulseHistory; rows: n
   );
 }
 
-/** Adjacent cells of one tone joined, so a row is a handful of Text nodes, not one per column. */
-function runs(cells: ReadonlyArray<{ ch: string; tone: PulseTone }>): Array<{ text: string; tone: PulseTone }> {
-  const out: Array<{ text: string; tone: PulseTone }> = [];
-  for (const c of cells) {
+/** Adjacent characters of one colour joined, so a row is a handful of Text nodes, not one per column. */
+function runs(line: string, colorAt: (col: number) => string): Array<{ text: string; color: string | undefined }> {
+  const out: Array<{ text: string; color: string | undefined }> = [];
+  [...line].forEach((ch, col) => {
+    const color = ch === ' ' ? undefined : colorAt(col);
     const prev = out[out.length - 1];
-    if (prev && prev.tone === c.tone) prev.text += c.ch;
-    else out.push({ text: c.ch, tone: c.tone });
-  }
+    if (prev && prev.color === color) prev.text += ch;
+    else out.push({ text: ch, color });
+  });
   return out;
 }
 

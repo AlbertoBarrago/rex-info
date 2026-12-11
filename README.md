@@ -41,10 +41,11 @@ A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with 
    └ Bash: npm test               12s
    ↳ Review the diff · Read       3s
 
- PULSE 37 calls/6m · last now
-                          ▂    █▅
-     ▃ ▁ ▆█▂        ▄    ▃██▃▁
- ────█▇█████▅──────▁▆███▇████▇▂──
+ ♥ PULSE 7 bpm · last 4s
+   ⢀⡀    ⢀⡀       ⣀   ⣀⢀⡀
+   ⢸⡇    ⢸⡇       ⣿   ⣿⢸⡇
+ ⢀⣀⢸⡇⣠⣄⢀⣀⢸⡇⣠⣄   ⣀⡀⣿⢀⣤⣀⣿⢸⢧⣠⣄
+ ⠉⠈⠛⣿⠁⠈⠉⠈⠛⣿⠁⠈⠉⠉⠉⠁⠙⢻⡏ ⠉⢸⡞  ⠈⠉
 
  j/k enter open / find o r p q quit
 ```
@@ -169,7 +170,7 @@ rex-info open --list test             # just print the matches
 - **Processes**: your coding agents (`claude`, `codex`, `opencode`) and your processes listening on a TCP port, whose working directory is inside one of the worktrees, grouped by worktree: agents with pid and age, servers with their addresses (`*:3000`, `127.0.0.1:5173`, `[::1]:8080`) and pid. Read with `ps` and `lsof` (on macOS lsof lives in `/usr/sbin`, which is also tried when it is not on `PATH`). Agents are recognized by executable name only, so one started as `node .../cli.js` is not seen. A process whose directory could not be read is left out and the section says the list may be partial.
 
 - **Agents**: what each agent of the repository is doing, in the rows the lists above leave empty (at least 4 are kept for it when the lists are long; the section is hidden when no agent has anything to show). One row per agent: name, worktree when it is not the current one, session title (or last prompt), `busy`/`idle` and how long it has been running. Under it, the last prompt (`›`), its steps (`✓` done, `▸` in progress with how long, `·` ahead; done steps fold into `✓ N done` and steps ahead into `+N more` when they do not fit), and while it works, the tool it is running (`└ Bash: npm test`). Agents at work come first.
-- **Pulse**: the tool calls of the repository's Claude Code agents as a bar chart, one column per 10 s up to 10 minutes, newest on the right, in the rows nothing above wants (at least 2, at most 6, else hidden). Bars in green for the sessions, in violet where their subagents made most of the calls; a flat line `─` while they are idle; blank where nothing is known yet (a busy session can write more than the panel reads in one go, so the chart fills in over the first minutes). The heading counts the calls shown and says when the last one was made. Moves every 5 s.
+- **Pulse**: the tool calls of the repository's Claude Code agents as a heart monitor's trace: one beat per call (a small bump, a dip, the spike, a dip, a hump) on a flat baseline, one braille dot per second, newest on the right, so the width of the panel sets the span (about two minutes at 60 columns). Coloured by height, from green on the baseline through yellow and pink to magenta at the top, faded on the older side; blank where nothing is known yet (a busy session can write more than the panel reads in one go). The heading shows a beating `♥` and the calls of the last minute as `bpm`, and when the last call was made. It takes the rows nothing above wants (at least 2, at most 6, else hidden) and moves every second while shown.
   - **Steps** come from `rex-info steps` (any agent: see below), else from Claude Code's own todo list.
   - **Status, title, prompt and tool** come from Claude Code's files, read only: `~/.claude/sessions/<pid>.json` (or under `$CLAUDE_CONFIG_DIR`), ignored when its start time does not match the process (a pid reused), and the last 256 KB of the session's transcript. These files are Claude Code's own, not a public format: when they change, the rows go away, the panel does not break. Codex and opencode show only their declared steps.
   - **Subagents** a Claude Code session starts (Agent tool, forks, workflow agents) show under it, one row each (`↳ description · tool`), from their own transcripts beside the session's: the ones at work, then the ones that ended in the last minute (`✓`), at most 8. Claude Code does not always mark a subagent as finished, so one counts as at work while it wrote in the last minute, or for up to 10 minutes while a tool call of its own is open.

@@ -9,7 +9,7 @@ import type { GitInfo } from '../src/snapshot.js';
 import type { AgentActivity, Processes, ProcessesError, RunningProcess, Section } from '../src/types.js';
 import { budget, FIXED_ROWS } from '../src/ui/model.js';
 import { Panel } from '../src/ui/Panel.js';
-import { lastCall, MAX_PULSE_ROWS, mergePulse, PULSE_BUCKET_MS, pulseCells, pulseColumns, type PulseHistory } from '../src/ui/pulse.js';
+import { bpm, brailleRows, DOT_MS, ecgTrace, lastCall, MAX_PULSE_ROWS, mergePulse, traceColor, type PulseHistory } from '../src/ui/pulse.js';
 import { tempDir } from './helpers.js';
 
 /** On a bucket boundary plus 5 s, so column edges are easy to reason about. */
@@ -135,32 +135,53 @@ describe('pulse: history', () => {
   });
 });
 
-describe('pulse: chart', () => {
-  const history = (since: number, ats: Array<[number, boolean?]>): PulseHistory => ({
+describe('pulse: trace', () => {
+  const history = (since: number, ats: number[]): PulseHistory => ({
     since,
     seenAt: NOW,
-    events: Object.fromEntries(ats.map(([at, subagent], i) => [`k${i}`, { id: `k${i}`, at, ...(subagent ? { subagent } : {}) }])),
+    events: Object.fromEntries(ats.map((at, i) => [`k${i}`, { id: `k${i}`, at }])),
+  });
+  /** NOW is 12:00:05, so with 20 dots the first is 11:59:46 and the last the current second. */
+  const first = Math.floor(NOW / DOT_MS) * DOT_MS - 19 * DOT_MS;
+
+  it('is a flat baseline when idle, unknown (null) before `since`, the last dot the current second', () => {
+    const ys = ecgTrace(history(first + 5 * DOT_MS, []), NOW, 20, 12);
+    assert.deepEqual(ys, [null, null, null, null, null, ...new Array(15).fill(8)]);
   });
 
-  it('puts each call in its 10 s column, the last column holding now, unknown columns before `since`', () => {
-    const h = history(NOW - 25_000, [[NOW - 1000], [NOW - 3000], [NOW - 12_000, true], [NOW - 60_000]]);
-    assert.deepEqual(pulseColumns(h, NOW, 5), [null, null, { main: 0, sub: 0 }, { main: 0, sub: 1 }, { main: 2, sub: 0 }]);
-    assert.equal(PULSE_BUCKET_MS, 10_000);
-    // Coverage starting inside a column leaves that column unknown, not idle.
-    assert.deepEqual(pulseColumns(history(NOW - 20_000, [[NOW - 1000]]), NOW, 5), [null, null, null, { main: 0, sub: 0 }, { main: 1, sub: 0 }]);
+  it('draws one beat per call: P bump, Q dip, R spike, S dip, T hump', () => {
+    const ys = ecgTrace(history(0, [first + 10 * DOT_MS + 400]), NOW, 20, 12);
+    // base 8, a single call reaches 85% of the room above it.
+    assert.deepEqual(ys.slice(5, 17), [8, 7, 7, 8, 9, 1, 11, 8, 7, 6, 7, 8]);
+    // A burst in one second goes higher, up to the top dot row.
+    const burst = ecgTrace(history(0, Array.from({ length: 4 }, () => first + 10 * DOT_MS)), NOW, 20, 12);
+    assert.equal(burst[10], 0);
   });
 
-  it('draws bars scaled to the busiest column, the flat line when idle, blanks when unknown', () => {
-    const cells = pulseCells([null, { main: 0, sub: 0 }, { main: 1, sub: 0 }, { main: 4, sub: 0 }, { main: 1, sub: 3 }], 2);
-    assert.deepEqual(cells.map((row) => row.map((c) => c.ch).join('')), ['   ██', ' ─▄██']);
-    assert.deepEqual(cells[1]!.map((c) => c.tone), ['none', 'flat', 'main', 'main', 'sub']);
-    // Any call shows at least the lowest block.
-    assert.equal(pulseCells([{ main: 1, sub: 0 }, { main: 100, sub: 0 }], 1)[0]![0]!.ch, '▁');
+  it('ignores calls in the unknown part and calls outside the span', () => {
+    const ys = ecgTrace(history(first + 12 * DOT_MS, [first + 10 * DOT_MS, first - 60_000, NOW + 5000]), NOW, 20, 12);
+    assert.ok(ys.every((y) => y === null || y === 8));
   });
 
-  it("reports the newest call's time", () => {
-    assert.equal(lastCall(history(NOW - 1000, [[NOW - 9000], [NOW - 2000]])), NOW - 2000);
-    assert.equal(lastCall(history(NOW - 1000, [])), undefined);
+  it('turns the points into braille rows, joining them so the line never breaks', () => {
+    // Two dot columns, one character: a point on the top row, then one on the bottom row of a 1-row canvas.
+    assert.deepEqual(brailleRows([0, 3], 1), [String.fromCharCode(0x2800 + 0x01 + 0x08 + 0x10 + 0x20 + 0x80)]);
+    assert.deepEqual(brailleRows([null, null, 3, 3], 1), [` ${String.fromCharCode(0x2800 + 0x40 + 0x80)}`]);
+    // Rows split at four dots: a spike from row 1 into row 0.
+    assert.deepEqual(brailleRows([5, 1], 2), [String.fromCharCode(0x2800 + 0x10 + 0x20 + 0x80), String.fromCharCode(0x2800 + 0x02 + 0x08 + 0x10)]);
+  });
+
+  it('counts the calls of the last minute as bpm, and reports the newest call', () => {
+    const h = history(0, [NOW - 70_000, NOW - 59_000, NOW - 1000, NOW + 1000]);
+    assert.equal(bpm(h, NOW), 2);
+    assert.equal(lastCall(h), NOW + 1000);
+    assert.equal(lastCall(history(0, [])), undefined);
+  });
+
+  it('colours by height, faded on the older side', () => {
+    assert.equal(traceColor(5, 6, 59, 60), '#3ddc97');
+    assert.equal(traceColor(0, 6, 59, 60), '#ff5fd7');
+    assert.notEqual(traceColor(0, 6, 0, 60), '#ff5fd7');
   });
 });
 
@@ -198,10 +219,12 @@ describe('pulse: layout', () => {
       createElement(Panel, { info: info(1), pr: undefined, selected: undefined, width: 40, height: 40, refreshing: false, prLoading: false, status: undefined, now: NOW, processes: procs([]), pulse: h }),
       { columns: 40 },
     );
-    assert.match(out, /PULSE 2 calls\/6m · last now/);
+    assert.match(out, /♥ PULSE 2 bpm · last now/);
     const lines = out.split('\n');
-    assert.ok(lines.every((l) => l.length <= 40), out);
-    const chart = lines.slice(lines.findIndex((l) => l.includes('PULSE')) + 1);
-    assert.match(chart.join('\n'), /─+█─+█─?\s*$/m);
+    assert.ok(lines.every((l) => [...l].length <= 40), out);
+    const chart = lines.slice(lines.findIndex((l) => l.includes('PULSE')) + 1, -1).join('\n');
+    // Braille only, the trace drawn.
+    assert.match(chart, /[\u2801-\u28ff]/);
+    assert.doesNotMatch(chart, /[█─]/);
   });
 });

@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
-- A PULSE chart under the agents: the tool calls of the repository's Claude Code agents over the last minutes, one column per 10 s, as bars that scroll left, a flat line while idle, blank where nothing is known yet. It takes only rows nothing else wants. `status --json` carries the calls as `activity.pulse` (`since`, `events`). Additive: schema 1 still holds.
+- A PULSE heart monitor under the agents: the tool calls of the repository's Claude Code agents as an ECG trace, one beat per call, one braille dot per second, coloured by height and faded on the older side, blank where nothing is known yet, with a beating `♥` and the calls of the last minute as `bpm`. It takes only rows nothing else wants. `status --json` carries the calls as `activity.pulse` (`since`, `events`). Additive: schema 1 still holds.
 
 ## [0.5.0] - 2026-12-11
 
