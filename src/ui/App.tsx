@@ -1,3 +1,5 @@
+import { PULSE_WINDOW_MS } from '../activity.js';
+import { mergePulse, type PulseHistory } from './pulse.js';
 import { type Key, useApp, useInput, useWindowSize } from 'ink';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { execRunner, type Runner } from '../exec.js';
@@ -31,6 +33,8 @@ export const PR_POLL_MS = 60_000;
 export const PROCS_POLL_MS = 10_000;
 /** Clock for the relative commit dates and process ages. */
 const TICK_MS = 15_000;
+/** Clock while the pulse chart is shown: its trace moves one dot per second, and the heart beats. */
+const PULSE_TICK_MS = 1_000;
 /** How long a status message stays before the key bar comes back. */
 const STATUS_MS = 6_000;
 
@@ -104,6 +108,8 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
   const [now, setNow] = useState(() => Date.now());
   const [procs, setProcs] = useState<Section<Processes, ProcessesError> | undefined>();
   const [showProcs, setShowProcs] = useState(false);
+  /** The agents' tool calls kept across process reads: one read's transcript tail may cover less than the chart. */
+  const [pulse, setPulse] = useState<PulseHistory | undefined>();
   const [finder, setFinder] = useState<FinderState | undefined>();
   /** `o` cycles through them and saves its choice, which leads them at the next start (D15). */
   const [openerInit] = useState(initialOpeners);
@@ -210,6 +216,7 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
           }
           if (!alive.current) return;
           setProcs(result);
+          setPulse((prev) => mergePulse(prev, result, Date.now(), PULSE_WINDOW_MS));
         } while (procsAgain.current);
       } finally {
         procsRun.current = undefined;
@@ -225,16 +232,21 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
     const poll = setInterval(() => void refreshGit(), POLL_MS);
     const prPoll = setInterval(() => void refreshPr(), PR_POLL_MS);
     const procsPoll = setInterval(() => void refreshProcs(), PROCS_POLL_MS);
-    const clock = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => {
       alive.current = false;
       clearInterval(poll);
       clearInterval(prPoll);
       clearInterval(procsPoll);
-      clearInterval(clock);
       clearTimeout(statusTimer.current);
     };
   }, [refreshGit, refreshPr, refreshProcs]);
+
+  // One clock, whose pace depends on the pulse: its trace scrolls by the second, the rest needs far less.
+  const pulseShown = pulse !== undefined;
+  useEffect(() => {
+    const clock = setInterval(() => setNow(Date.now()), pulseShown ? PULSE_TICK_MS : TICK_MS);
+    return () => clearInterval(clock);
+  }, [pulseShown]);
 
   // A saved opener that was refused is said once, at start.
   useEffect(() => {
@@ -421,6 +433,7 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
       now={now}
       processes={procs}
       showProcesses={showProcs}
+      pulse={pulse}
     />
   );
 }

@@ -42,13 +42,18 @@ export async function readSmallFile(path: string, maxBytes = MAX_SMALL_FILE): Pr
  * actually read are decoded (the file may shrink meanwhile).
  */
 export async function readTail(path: string, bytes: number): Promise<string> {
+  return (await readTailInfo(path, bytes)).text;
+}
+
+/** `readTail`, also telling whether the tail is the whole file (`whole`): then nothing came before its first line. */
+export async function readTailInfo(path: string, bytes: number): Promise<{ text: string; whole: boolean }> {
   const { fh, size } = await openRegular(path);
   try {
     const start = Math.max(0, size - bytes - 1);
     const buf = Buffer.alloc(size - start);
     const { bytesRead } = await fh.read(buf, 0, buf.length, start);
     const text = buf.subarray(0, bytesRead).toString('utf8');
-    return start === 0 ? text : text.slice(text.indexOf('\n') + 1);
+    return start === 0 ? { text, whole: true } : { text: text.slice(text.indexOf('\n') + 1), whole: false };
   } finally {
     await fh.close();
   }

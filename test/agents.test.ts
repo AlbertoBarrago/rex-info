@@ -451,7 +451,7 @@ describe('subagents', () => {
 
   it('is empty for a session that started none', async () => {
     const dir = tempDir();
-    assert.deepEqual(await readSubagents(join(dir, 's-1.jsonl'), NOW), { list: [] });
+    assert.deepEqual(await readSubagents(join(dir, 's-1.jsonl'), NOW), { list: [], events: [] });
   });
 
   it("are attached to the agent's activity, a broken one an error beside the session's own", async () => {

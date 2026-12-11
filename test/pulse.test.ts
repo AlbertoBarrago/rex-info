@@ -1,0 +1,246 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { renderToString } from 'ink';
+import { createElement } from 'react';
+import { parseTranscript, projectDirName, PULSE_WINDOW_MS, readActivity, TRANSCRIPT_TAIL_BYTES } from '../src/activity.js';
+import type { GitInfo } from '../src/snapshot.js';
+import type { AgentActivity, Processes, ProcessesError, RunningProcess, Section } from '../src/types.js';
+import { budget, FIXED_ROWS } from '../src/ui/model.js';
+import { Panel } from '../src/ui/Panel.js';
+import { bpm, brailleRows, DOT_MS, ecgTrace, lastCall, MAX_PULSE_ROWS, mergePulse, traceColor, type PulseHistory } from '../src/ui/pulse.js';
+import { tempDir } from './helpers.js';
+
+/** On a bucket boundary plus 5 s, so column edges are easy to reason about. */
+const NOW = Date.UTC(2026, 11, 2, 12, 0, 5);
+const START = new Date(2026, 11, 2, 10, 0, 0).getTime();
+const iso = (ms: number): string => new Date(ms).toISOString();
+const rec = (o: object): string => JSON.stringify(o);
+const call = (id: string, at: number, extra: object = {}): string =>
+  rec({ type: 'assistant', timestamp: iso(at), ...extra, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'ls' } }] } });
+
+const agent = (pid: number, activity?: AgentActivity): RunningProcess => ({
+  pid,
+  startedAt: START,
+  kind: 'agent',
+  agent: 'claude',
+  command: 'claude',
+  cwd: '/work/app',
+  worktree: '/work/app',
+  endpoints: [],
+  ...(activity ? { activity } : {}),
+});
+const procs = (list: RunningProcess[]): Section<Processes, ProcessesError> => ({ ok: true, data: { list, partial: false } });
+
+/** A Claude config dir with session 200's file, its transcript, and optional subagent transcripts. */
+function claudeHome(transcript: string, subs: Array<{ id: string; lines: string[]; age: number }> = []): string {
+  const dir = tempDir();
+  mkdirSync(join(dir, 'sessions'));
+  writeFileSync(join(dir, 'sessions', '200.json'), JSON.stringify({ pid: 200, sessionId: 's-1', cwd: '/work/app', procStart: 'Wed Dec  2 10:00:00 2026', status: 'busy' }));
+  const project = join(dir, 'projects', projectDirName('/work/app'));
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, 's-1.jsonl'), transcript);
+  for (const s of subs) {
+    const at = join(project, 's-1', 'subagents');
+    mkdirSync(at, { recursive: true });
+    writeFileSync(join(at, `agent-${s.id}.jsonl`), s.lines.join('\n'));
+    utimesSync(join(at, `agent-${s.id}.jsonl`), (NOW - s.age) / 1000, (NOW - s.age) / 1000);
+  }
+  return dir;
+}
+
+describe('pulse: transcript', () => {
+  it('collects the calls since `since`, oldest first, and stops caring at the first older record', () => {
+    const since = NOW - 60_000;
+    const text = [call('old', since - 1000), call('a', since + 1000), rec({ type: 'user', timestamp: iso(since + 2000), message: { content: 'hi' } }), call('b', NOW - 1000), 'half {'].join('\n');
+    const t = parseTranscript(text, { since });
+    assert.deepEqual(t.pulse, { events: [{ id: 'a', at: since + 1000 }, { id: 'b', at: NOW - 1000 }] });
+  });
+
+  it("says how far back it reached when the text does not reach `since`, and nothing when it has no timestamps", () => {
+    const since = NOW - 60_000;
+    assert.deepEqual(parseTranscript(call('a', NOW - 5000), { since }).pulse, { events: [{ id: 'a', at: NOW - 5000 }], earliest: NOW - 5000 });
+    assert.deepEqual(parseTranscript('{"type":"x"}', { since }).pulse, { events: [], earliest: Number.POSITIVE_INFINITY });
+  });
+
+  it('leaves the pulse out without `since`, and skips subagent records in a session transcript', () => {
+    assert.equal(parseTranscript(call('a', NOW)).pulse, undefined);
+    const t = parseTranscript([call('old', NOW - 120_000), call('a', NOW - 1000), call('s', NOW - 500, { isSidechain: true })].join('\n'), { since: NOW - 60_000 });
+    assert.deepEqual(t.pulse?.events.map((e) => e.id), ['a']);
+  });
+});
+
+describe('pulse: agent activity', () => {
+  it("covers the whole window for a whole transcript, and adds its subagents' calls", async () => {
+    const claudeDir = claudeHome([call('a', NOW - 30_000), call('b', NOW - 2000)].join('\n'), [{ id: 'x1', lines: [call('s', NOW - 10_000, { isSidechain: true }), rec({ type: 'user', isSidechain: true, message: { content: [{ type: 'tool_result', tool_use_id: 's', content: 'ok' }] } })], age: 70_000 }]);
+    const a = await readActivity(agent(200), { claudeDir, stepsDir: tempDir(), now: () => NOW });
+    assert.equal(a?.pulse?.since, NOW - PULSE_WINDOW_MS);
+    assert.deepEqual(a?.pulse?.events, [
+      { id: 'a', at: NOW - 30_000 },
+      { id: 'x1:s', at: NOW - 10_000, subagent: true },
+      { id: 'b', at: NOW - 2000 },
+    ]);
+    // The ended subagent is not listed, but its calls still count.
+    assert.equal(a?.subagents, undefined);
+  });
+
+  it('starts the known part at the oldest record read when the tail is cut', async () => {
+    const filler = rec({ type: 'user', timestamp: iso(NOW - 60_000), message: { content: [{ type: 'tool_result', tool_use_id: 'z', content: 'x'.repeat(TRANSCRIPT_TAIL_BYTES) }] } });
+    const claudeDir = claudeHome([call('lost', NOW - 90_000), filler, call('b', NOW - 2000)].join('\n'));
+    const a = await readActivity(agent(200), { claudeDir, stepsDir: tempDir(), now: () => NOW });
+    assert.equal(a?.pulse?.since, NOW - 2000);
+    assert.deepEqual(a?.pulse?.events.map((e) => e.id), ['b']);
+  });
+
+  it('knows nothing of a cut tail without timestamps', async () => {
+    const filler = rec({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'z', content: 'x'.repeat(TRANSCRIPT_TAIL_BYTES) }] } });
+    const claudeDir = claudeHome([call('lost', NOW - 90_000), filler, rec({ type: 'ai-title', aiTitle: 'T' })].join('\n'));
+    const a = await readActivity(agent(200), { claudeDir, stepsDir: tempDir(), now: () => NOW });
+    assert.equal(a?.pulse?.since, NOW);
+    assert.deepEqual(a?.pulse?.events, []);
+  });
+});
+
+describe('pulse: history', () => {
+  const window = PULSE_WINDOW_MS;
+  const withPulse = (pid: number, since: number, events: Array<{ id: string; at: number; subagent?: boolean }>) => agent(pid, { pulse: { since, events } });
+
+  it('keeps calls across reads that overlap, counting a call seen twice once', () => {
+    const first = mergePulse(undefined, procs([withPulse(1, NOW - 20_000, [{ id: 'a', at: NOW - 15_000 }])]), NOW, window)!;
+    assert.equal(first.since, NOW - 20_000);
+    const later = NOW + 10_000;
+    const second = mergePulse(first, procs([withPulse(1, NOW - 5000, [{ id: 'b', at: NOW + 5000 }])]), later, window)!;
+    assert.equal(second.since, NOW - 20_000);
+    assert.deepEqual(Object.keys(second.events).sort(), [`1-${START}:a`, `1-${START}:b`]);
+    const again = mergePulse(second, procs([withPulse(1, NOW, [{ id: 'b', at: NOW + 5000 }])]), later + 10_000, window)!;
+    assert.equal(Object.keys(again.events).length, 2);
+  });
+
+  it('starts over after a gap, takes the least covered agent, and drops what left the window', () => {
+    const first = mergePulse(undefined, procs([withPulse(1, NOW - 20_000, [{ id: 'a', at: NOW - 15_000 }])]), NOW, window)!;
+    // The next read only reaches back to after the first one: what lies between is unknown.
+    const gap = mergePulse(first, procs([withPulse(1, NOW + 1000, [{ id: 'b', at: NOW + 2000 }]), withPulse(2, NOW - 60_000, [])]), NOW + 10_000, window)!;
+    assert.equal(gap.since, NOW + 1000);
+    assert.deepEqual(Object.keys(gap.events), [`1-${START}:b`]);
+    const old = mergePulse(undefined, procs([withPulse(1, NOW - 2 * window, [{ id: 'x', at: NOW - window - 1 }])]), NOW, window)!;
+    assert.equal(old.since, NOW - window);
+    assert.deepEqual(old.events, {});
+  });
+
+  it('hides the chart without a Claude pulse, and keeps it through a failed read', () => {
+    assert.equal(mergePulse(undefined, procs([agent(1)]), NOW, window), undefined);
+    const h: PulseHistory = { since: NOW - 1000, seenAt: NOW, events: {} };
+    assert.equal(mergePulse(h, { ok: false, error: { kind: 'ps-missing' } }, NOW, window), h);
+  });
+});
+
+describe('pulse: trace', () => {
+  const history = (since: number, ats: number[]): PulseHistory => ({
+    since,
+    seenAt: NOW,
+    events: Object.fromEntries(ats.map((at, i) => [`k${i}`, { id: `k${i}`, at }])),
+  });
+  /** NOW is 12:00:05, so with 20 dots the first is 11:59:46 and the last the current second. */
+  const first = Math.floor(NOW / DOT_MS) * DOT_MS - 19 * DOT_MS;
+
+  it('is a flat baseline when idle, unknown (null) before `since`, the last dot the current second', () => {
+    const ys = ecgTrace(history(first + 5 * DOT_MS, []), NOW, 20, 12);
+    assert.deepEqual(ys, [null, null, null, null, null, ...new Array(15).fill(8)]);
+  });
+
+  it('draws one beat per call: P bump, Q dip, R spike, S dip, T hump', () => {
+    const ys = ecgTrace(history(0, [first + 10 * DOT_MS + 400]), NOW, 20, 12);
+    // base 8, a single call reaches 85% of the room above it.
+    assert.deepEqual(ys.slice(5, 17), [8, 7, 7, 8, 9, 1, 11, 8, 7, 6, 7, 8]);
+    // A burst in one second goes higher, up to the top dot row.
+    const burst = ecgTrace(history(0, Array.from({ length: 4 }, () => first + 10 * DOT_MS)), NOW, 20, 12);
+    assert.equal(burst[10], 0);
+  });
+
+  it('stays inside the canvas at the smallest height, with beats cut at both edges', () => {
+    // 2 text rows: 8 dot rows, baseline at 4; calls on the first and last dot.
+    const ys = ecgTrace(history(0, [first, NOW]), NOW, 20, 8);
+    assert.ok(ys.every((y) => y !== null && y >= 0 && y <= 7), String(ys));
+    assert.equal(ys[0], 1);
+    assert.equal(ys[19], 1);
+    const rows = brailleRows(ys, 2);
+    assert.deepEqual(rows.map((r) => [...r].length), [10, 10]);
+  });
+
+  it('drops a last odd point rather than drawing half a character', () => {
+    assert.deepEqual(brailleRows([3, 3, 3], 1).map((r) => [...r].length), [1]);
+  });
+
+  it('ignores calls in the unknown part and calls outside the span', () => {
+    const ys = ecgTrace(history(first + 12 * DOT_MS, [first + 10 * DOT_MS, first - 60_000, NOW + 5000]), NOW, 20, 12);
+    assert.ok(ys.every((y) => y === null || y === 8));
+  });
+
+  it('turns the points into braille rows, joining them so the line never breaks', () => {
+    // Two dot columns, one character: a point on the top row, then one on the bottom row of a 1-row canvas.
+    assert.deepEqual(brailleRows([0, 3], 1), [String.fromCharCode(0x2800 + 0x01 + 0x08 + 0x10 + 0x20 + 0x80)]);
+    assert.deepEqual(brailleRows([null, null, 3, 3], 1), [` ${String.fromCharCode(0x2800 + 0x40 + 0x80)}`]);
+    // Rows split at four dots: a spike from row 1 into row 0.
+    assert.deepEqual(brailleRows([5, 1], 2), [String.fromCharCode(0x2800 + 0x10 + 0x20 + 0x80), String.fromCharCode(0x2800 + 0x02 + 0x08 + 0x10)]);
+  });
+
+  it('counts the calls of the last minute as bpm, and reports the newest call', () => {
+    const h = history(0, [NOW - 70_000, NOW - 59_000, NOW - 1000, NOW + 1000]);
+    assert.equal(bpm(h, NOW), 2);
+    // A call stamped ahead of the clock is not the last one yet.
+    assert.equal(lastCall(h, NOW), NOW - 1000);
+    assert.equal(lastCall(h, NOW + 1000), NOW + 1000);
+    assert.equal(lastCall(history(0, []), NOW), undefined);
+  });
+
+  it('colours by height, faded on the older side', () => {
+    assert.equal(traceColor(5, 6, 59, 60), '#3ddc97');
+    assert.equal(traceColor(0, 6, 59, 60), '#ff5fd7');
+    assert.notEqual(traceColor(0, 6, 0, 60), '#ff5fd7');
+  });
+});
+
+describe('pulse: layout', () => {
+  const info = (files: number): GitInfo =>
+    ({
+      repo: { ok: true, data: { root: '/work/app', gitDir: '/work/app/.git', commonDir: '/work/app/.git' } },
+      status: {
+        ok: true,
+        data: {
+          branch: 'main',
+          detached: false,
+          head: 'abc1234',
+          upstream: null,
+          files: Array.from({ length: files }, (_, i) => ({ path: `f${i}.ts`, kind: 'modified', staged: false, unstaged: true, added: 1, deleted: 0 })),
+          stashes: 0,
+        },
+      },
+      commits: { ok: true, data: { mode: 'recent', base: null, commits: [] } },
+      worktrees: { ok: true, data: [{ path: '/work/app', branch: 'main', head: 'abc1234', current: true, locked: false, prunable: false, bare: false, detached: false }] },
+    }) as unknown as GitInfo;
+
+  it('gets only rows nothing else wants, at most MAX_PULSE_ROWS, none without room for two', () => {
+    assert.equal(budget(60, info(1), undefined, undefined, 0, true).pulse, MAX_PULSE_ROWS);
+    assert.equal(budget(60, info(1), undefined, undefined, 0, false).pulse, 0);
+    assert.equal(budget(FIXED_ROWS + 6, info(1), undefined, undefined, 0, true).pulse, 0);
+    // A long file list keeps its rows: the chart does not take them.
+    const crowded = budget(30, info(40), undefined, undefined, 0, true);
+    assert.equal(crowded.pulse, 0);
+  });
+
+  it('draws the chart under the agents within the width', () => {
+    const h: PulseHistory = { since: NOW - PULSE_WINDOW_MS, seenAt: NOW, events: { a: { id: 'a', at: NOW - 1000 }, b: { id: 'b', at: NOW - 21_000, subagent: true } } };
+    const out = renderToString(
+      createElement(Panel, { info: info(1), pr: undefined, selected: undefined, width: 40, height: 40, refreshing: false, prLoading: false, status: undefined, now: NOW, processes: procs([]), pulse: h }),
+      { columns: 40 },
+    );
+    assert.match(out, /♥ PULSE 2 bpm · last now/);
+    const lines = out.split('\n');
+    assert.ok(lines.every((l) => [...l].length <= 40), out);
+    const chart = lines.slice(lines.findIndex((l) => l.includes('PULSE')) + 1, -1).join('\n');
+    // Braille only, the trace drawn.
+    assert.match(chart, /[\u2801-\u28ff]/);
+    assert.doesNotMatch(chart, /[█─]/);
+  });
+});

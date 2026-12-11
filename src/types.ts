@@ -247,8 +247,34 @@ export interface AgentActivity {
    * newest first. Additive: schema version 1 still holds.
    */
   subagents?: Subagent[];
+  /**
+   * The tool calls of the last minutes, for the panel's pulse chart. Claude
+   * Code only. Additive: schema version 1 still holds.
+   */
+  pulse?: AgentPulse;
   /** Why some of the activity could not be read (a file present but unreadable or malformed). */
   error?: string;
+}
+
+/** One tool call, as the pulse chart counts it. */
+export interface PulseEvent {
+  /** The call's id in the transcript (`toolu_...`), prefixed with the subagent's id for a subagent's call. */
+  id: string;
+  /** When the call was made, milliseconds since the epoch. */
+  at: number;
+  /** Made by one of the session's subagents, not the session itself. */
+  subagent?: boolean;
+}
+
+/**
+ * Tool calls made since `since`. Before `since` nothing is known: the
+ * transcript tail read did not reach that far back (a busy session can
+ * write more than the tail in a few minutes). Calls of subagents are best
+ * effort: their own tails are smaller and only recent files are read.
+ */
+export interface AgentPulse {
+  since: number;
+  events: PulseEvent[];
 }
 
 /** A subagent a Claude Code session started, read from its own transcript under the session's directory. */
