@@ -18,7 +18,7 @@ class UsageError extends Error {}
 const HELP = `rex-info: project info for the repo you're working in, one key away.
 
 Usage:
-  rex-info ui [-C DIR]                     live panel: git status, commits, PR, worktrees
+  rex-info ui [-C DIR]                     live panel: git status, commits, PR, worktrees, agents
   rex-info status [-C DIR] [--json]        one snapshot of the same data
                   [--no-pr]                skip the gh call (offline, scripts)
   rex-info show [-C DIR] [--block ID]      show the panel beside this Rex pane (no focus change; no-op if shown)
@@ -30,7 +30,7 @@ Usage:
   rex-info steps next [STEP]               (agents) close the step in progress, start the next
   rex-info steps done | clear | show       (agents) finish all, forget the plan, print it
                   [--pid PID] [--json]     the agent to act for (default: the agent this runs under)
-  rex-info skill install [--dir DIR]       install the agent skill (default ~/.claude/skills)
+  rex-info skill install [--dir DIR]       install the agent skill (default $CLAUDE_CONFIG_DIR/skills, else ~/.claude/skills)
   rex-info skill show                      print the agent skill
   rex-info doctor                          check the setup
   rex-info --help | --version
@@ -42,7 +42,7 @@ Options:
 
 Panel keys: j/k or arrows move through changed files, enter opens one,
 / finds any file of the repository, o switches the opener, r refreshes
-everything, q quits.
+everything, p shows the processes under each worktree, q quits.
 
 Opener: $REX_INFO_OPENER when set (rex-nvim, or a command such as code or
 zed), else rex-nvim, else an IDE launcher found in PATH, else $VISUAL/$EDITOR.
