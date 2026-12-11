@@ -121,6 +121,19 @@ describe('panel rendering', () => {
     assert.match(render({ pr: { ok: false, error: { kind: 'no-pr', branch: 'feat/panel' } } }), /no pull request for feat\/panel/);
   });
 
+  it('names a GitLab merge request MR !n, and says why its checks are unknown', () => {
+    const mr: Section<PullRequest, PrError> = { ok: true, data: { ...PR.data, forge: 'gitlab', number: 17 } as PullRequest };
+    const out = render({ pr: mr });
+    assert.match(out, /MR !17/);
+    assert.doesNotMatch(out, /PR #/);
+    const unknown = render({ pr: { ok: true, data: { ...(mr.data as PullRequest), checks: { pass: 0, fail: 0, pending: 0, failing: [] }, checksError: 'cannot read the pipeline jobs: 403' } } });
+    // The state line truncates the reason in a narrow pane; status --json carries it whole.
+    assert.match(unknown, /OPEN cannot read the pipeline jobs/);
+    assert.doesNotMatch(unknown, /no checks/);
+    const gone = render({ pr: { ok: false, error: { kind: 'not-github', host: 'git.example.org' } } });
+    assert.match(gone, /git\.example\.org: unknown to gh/);
+  });
+
   it('shows unknown ahead/behind as unknown, never as up to date', () => {
     const base = info();
     assert.ok(base.status.ok);

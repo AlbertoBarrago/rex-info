@@ -91,11 +91,17 @@ export interface CheckSummary {
   pass: number;
   fail: number;
   pending: number;
-  /** Names of the failing checks, in the order gh reported them. */
+  /** Names of the failing checks (GitLab: jobs), in the order gh or glab reported them. */
   failing: string[];
 }
 
+/** Where the pull request lives: GitHub (read with gh) or GitLab (a merge request, read with glab). */
+export type Forge = 'github' | 'gitlab';
+
+/** A GitHub pull request or a GitLab merge request, in the same shape. */
 export interface PullRequest {
+  forge: Forge;
+  /** The PR number, or the merge request's `iid` (`!12`) on GitLab. */
   number: number;
   title: string;
   /** `OPEN`, `CLOSED` or `MERGED`. */
@@ -103,6 +109,8 @@ export interface PullRequest {
   url: string;
   isDraft: boolean;
   checks: CheckSummary;
+  /** Why the checks could not be read (GitLab: the pipeline's jobs). `checks` is then empty, not "no checks". */
+  checksError?: string;
 }
 
 /** Why the PR section has no PR to show. Each case is shown differently. */
@@ -110,7 +118,10 @@ export type PrError =
   | { kind: 'gh-missing' }
   | { kind: 'gh-unauthenticated' }
   | { kind: 'no-pr'; branch?: string }
-  | { kind: 'not-github' }
+  | { kind: 'glab-missing' }
+  | { kind: 'glab-unauthenticated' }
+  /** No GitHub or GitLab remote that gh or glab knows; `host` is origin's host when there is one. */
+  | { kind: 'not-github'; host?: string }
   | { kind: 'other'; message: string };
 
 /** The coding agents recognized by their executable name. Best effort: one run through `node` is not seen. */

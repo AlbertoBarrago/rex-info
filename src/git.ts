@@ -37,6 +37,42 @@ function firstLine(text: string): string {
   return text.trim().split('\n')[0]?.replace(/^(fatal|error): /, '') ?? '';
 }
 
+/** A hostname, an IPv4 address or a bracketed IPv6 one, with an optional port: nothing a shell or a terminal would read. */
+const HOST = /^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[[0-9a-f:.]+\])(?::[0-9]+)?$/;
+
+/**
+ * The host of a remote URL: `https://host/...`, `ssh://user@host:22/...` or
+ * scp-like `user@host:path` (`user@[::1]:path` for IPv6). Undefined for a
+ * local path, a file:// URL, or a host with characters no hostname has: the
+ * host ends up in a `glab auth login --hostname` line the user may paste.
+ */
+export function remoteHost(url: string): string | undefined {
+  const u = url.trim().toLowerCase();
+  let host: string | undefined;
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?(\[[^\]]+\]|[^:/]+)/.exec(u);
+  if (scheme) host = u.startsWith('file:') ? undefined : scheme[1];
+  else {
+    // scp-like syntax: no scheme, a colon before the first slash.
+    const scp = /^(?:[^@/]+@)?(\[[^\]]+\]|[^:/[]+):(?!\/)/.exec(u);
+    host = scp?.[1];
+  }
+  return host !== undefined && HOST.test(host) ? host : undefined;
+}
+
+/**
+ * The host of the `origin` remote: `host` undefined when there is no origin
+ * (git exits 2) or it is local, `error` when git could not answer (a timeout,
+ * a broken config). Never throws: the PR section shows the error.
+ */
+export async function readOriginHost(root: string, runner: Runner = execRunner): Promise<{ host?: string; error?: string }> {
+  const r = await runner('git', ['remote', 'get-url', 'origin'], { cwd: root, env: gitEnv() });
+  if (r.error) return { error: r.error.code === 'ENOENT' ? 'git is not installed' : `git remote: ${r.error.message}` };
+  if (r.code === 2) return {};
+  if (r.code !== 0) return { error: firstLine(r.stderr) || `git remote exited with ${r.code}` };
+  const host = remoteHost(r.stdout);
+  return host ? { host } : {};
+}
+
 /** Resolves symlinks so paths from git and from the user compare equal; keeps the path when it is gone. */
 export function physical(path: string): string {
   try {

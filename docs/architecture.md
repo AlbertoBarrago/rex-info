@@ -2,7 +2,7 @@
 
 ## Shape
 
-One long-running process per panel (`rex-info ui`), plus short-lived ones for `status` and `doctor`. No daemon. The only state on disk is the steps agents declare with `rex-info steps` (D14); everything else shown is read from git, gh, ps, lsof and the agents' own files each time.
+One long-running process per panel (`rex-info ui`), plus short-lived ones for `status` and `doctor`. No daemon. The only state on disk is the steps agents declare with `rex-info steps` (D14); everything else shown is read from git, gh or glab, ps, lsof and the agents' own files each time.
 
 ```text
 Rex: ctrl+b i ──► rex/rex-info.lua (rex_info_toggle = hide, else show)
@@ -12,7 +12,7 @@ agent: rex-info show/hide ──► rex do -b $REX_BLOCK rex_info_show / rex_inf
               terminal block "rex-info": rex-info ui -C <repo root>
                      │
    fs.watch(.git dirs) + 5 s poll ──► gitSnapshot ──► git rev-parse / status / diff --numstat / log / worktree list
-   60 s timer, r, branch switch   ──► prSnapshot  ──► gh pr view --json
+   60 s timer, r, branch switch   ──► prSnapshot  ──► gh pr view --json | glab (D16)
    10 s timer, r, worktrees change ──► processesSnapshot ──► ps / lsof
    status (once)                  ──► processesSnapshot ──► ps, lsof (listeners, cwd)
                      │
@@ -30,7 +30,9 @@ agent: rex-info show/hide ──► rex do -b $REX_BLOCK rex_info_show / rex_inf
 | `src/types.ts` | `ProjectInfo`, the `Section` union, `SCHEMA_VERSION` | yes |
 | `src/exec.ts` | `Runner`: `execFile` with an argument list and a timeout, injectable | I/O |
 | `src/git.ts` | Repository paths, status, numstat, base detection, commits, worktrees, project files; their parsers | parsers yes |
-| `src/pr.ts` | `gh pr view`, check summary, error classification | parsers yes |
+| `src/forge.ts` | Picks GitHub or GitLab from origin's host (D16) | yes |
+| `src/pr.ts` | `gh pr view`, check summary, error classification, PR error text | parsers yes |
+| `src/gitlab.ts` | `glab mr list`/`mr view`, pipeline jobs, error classification | parsers yes |
 | `src/procs.ts` | Agents and listeners in the worktrees: `ps`, `lsof`, attribution, error classification | parsers yes |
 | `src/activity.ts` | An agent's activity: declared steps, Claude Code's session file, transcript tail and subagents | parsers yes |
 | `src/steps.ts` | The steps store, step transitions, agent ancestry | transitions yes |
@@ -62,7 +64,7 @@ TypeScript on Node 22, ESM, TS 7, `node:test` through `tsx`, Ink 8 and React 19 
 
 ### D2. Sections fail independently
 
-Every section of `ProjectInfo` is `{ ok: true, data } | { ok: false, error }`. `snapshot.ts` runs each reader inside one `try` that turns a thrown error into that section's `error`; nothing is caught anywhere else without becoming a visible state. A missing gh, a corrupt worktree entry or a timeout leave the other sections intact. The PR error is a discriminated union of its own (`gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github`, `other`), because each case asks the user for something different.
+Every section of `ProjectInfo` is `{ ok: true, data } | { ok: false, error }`. `snapshot.ts` runs each reader inside one `try` that turns a thrown error into that section's `error`; nothing is caught anywhere else without becoming a visible state. A missing gh, a corrupt worktree entry or a timeout leave the other sections intact. The PR error is a discriminated union of its own (`gh-missing`, `gh-unauthenticated`, `glab-missing`, `glab-unauthenticated`, `no-pr`, `not-github`, `other`), because each case asks the user for something different.
 
 ### D3. Subprocesses: argument lists, timeouts, a fixed environment
 
@@ -88,6 +90,8 @@ gh runs with `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1` and `LC_ALL=C`. g
 ### D5. PR checks
 
 `statusCheckRollup` mixes CheckRuns (`status`, `conclusion`) and commit StatusContexts (`state`). Passed: `SUCCESS`, `NEUTRAL`, `SKIPPED`. Failed: `FAILURE`, `ERROR`, `CANCELLED`, `TIMED_OUT`, `ACTION_REQUIRED`, `STARTUP_FAILURE`. Everything else, including any CheckRun not `COMPLETED` and `STALE`, is pending. On a detached HEAD gh is not asked at all.
+
+Checks that cannot be read do not fail the section: on GitLab the MR is the answer and its jobs a second call, so a failing jobs call keeps the MR and sets `checksError`, shown where the counts would be instead of "no checks".
 
 ### D6. Refresh
 
@@ -193,6 +197,18 @@ Verified live on 2026-12-02 in a separate Rex session, driven with `rex do -b <b
 - **Files**: `git ls-files -co --exclude-standard -z` through the `Runner`, read each time the finder opens (not on every refresh: the 5 s poll must stay cheap), deduplicated (a conflicted path is listed once per stage), at most 100,000. A tracked file deleted from the working tree is listed and fails in `validateTarget`, rather than costing a `stat` per file.
 - **Matching** (`fuzzy.ts`): an ordered subsequence, found backward from the end of the path and then tightened forward, scored for runs, word starts and the file name, with a cost per gap and per path length. Linear per path, so ranking 100,000 paths on each key needs no index. No dependency: fzf-like matchers on npm bring more than this needs.
 - **Keys**: while the finder is open, every key goes to `finderKey` (pure), never to the panel's keys or to its batch replay (`jkrpq`), so those letters can be typed. A batch with a carriage return (`rex send "app\r"` once the finder is open) submits what was typed before it, and the pick is ranked again from the new query rather than taken from the last render. The finder replaces the panel while open; leaving it returns to the panel with its state untouched.
+
+### D16. GitLab through glab
+
+The PR section also reads GitLab merge requests, through glab, the way it reads GitHub through gh: rex-info never sees a token, and the CLI already knows the user's hosts, protocols and logins (`glab auth login --use-keyring` keeps the token in the keychain). Calling the REST API directly would mean storing or finding a token ourselves.
+
+- **Which forge** (`forge.ts`, `readChangeRequest`): from `git remote get-url origin` (`git.remoteHost` parses https, ssh and scp-like URLs, bracketed IPv6 included, and refuses a host with characters no hostname has, since it ends up in a `glab auth login --hostname` line the user may paste). `github.com`: gh only. A host whose name contains `gitlab`: glab first. Anything else, or no origin: gh first. When the first tool cannot tell (`not-github`, `gh-missing`, `glab-missing`, or `gh-unauthenticated`, because gh checks its login before it looks at the remote), the other one is asked; when that one cannot tell either, the first answer stands, with origin's host on a `not-github`. gh's "not a known GitHub host" is decided locally, so the fallback costs no network call. A failing origin read (a timeout, a broken config; exit 2 is "no origin") is a PR section error, never a thrown one: `prSnapshot` runs outside `section()`. `readPr` (gh) is unchanged and still callable alone.
+- **Which MR**: `glab mr list --source-branch <branch> --output json` (open only); an MR from the project itself (`source_project_id` equal to `target_project_id`) before a fork's branch of the same name, then the largest `iid`; then `glab mr view <iid> --output json`. Not `glab mr view <branch>`: it also weighs merged and closed MRs and stops with "you must select a merge request" on a long-lived branch with many of them (found on a real `develop` with 27). A merged or closed MR is therefore never shown on GitLab, unlike gh, which shows a branch's last PR in any state.
+- **Checks**: the jobs of `head_pipeline`, through `glab api --hostname <MR host> --paginate --output ndjson projects/<project_id>/pipelines/<id>/jobs?per_page=100`: every page, on the instance the MR's `web_url` names (so `GITLAB_REPO` or `GITLAB_HOST` cannot point the jobs call elsewhere), with the pipeline's own `project_id` (a fork's MR runs its pipeline in the fork, where `glab ci get --merge-request` answers 404). The API lists the latest attempt of each job. Passed: `success`, `skipped`, `manual` with `allow_failure` (optional), and `failed` or `canceled` with `allow_failure`. Failed: `failed`, `canceled`. Pending: everything else, a required `manual` job included (it blocks the pipeline). Trigger jobs (`/bridges`) are not read: one more call for a rare pipeline shape. A head pipeline with no id or project, a job list that is not one, or a job with no status set `checksError`: unknown checks are never shown as "no checks".
+- **Errors**: glab with `--output json` prints `{"error":{"message"}}` on stdout and a boxed copy on stderr; `classifyGlabFailure` reads the JSON first, else stderr, with `LC_ALL=C`. "none of the git remotes ... known GitLab host" and "no git remotes found" are `not-github`, matched before the login check because that message also says `glab auth login`; an HTTP `401` as glab prints it (`: 401 {message`, `401 Unauthorized`, not any 401 in a URL) and an invalid, expired or revoked token are `glab-unauthenticated`. Unexpected MR states show as `UNKNOWN`.
+- **Environment**: `GLAB_NO_PROMPT=1`, `GLAB_CHECK_UPDATE=false`, `GLAB_SEND_TELEMETRY=false`, `GLAB_NOTIFY_SKILL_UPDATES=false`, `NO_COLOR=1`, `LC_ALL=C`, same 20 s timeout as gh. Three calls per refresh with a pipeline (list, view, jobs; more for a pipeline over 100 jobs), at most once a minute.
+- **doctor**: only the exit status of `glab auth status --hostname <origin host>` (current directory; glab's default host when origin is github.com or missing). Without `--hostname` it may check every configured host, and one stale or unreachable login among them makes it slow (over 10 s) and fail.
+- **Schema**: `forge`, `checksError`, the `glab-*` error kinds and `host` on `not-github` are additions, so `schemaVersion` stays 1. A consumer that rejects unknown `kind` values meets them only on GitLab repositories, which gave no PR at all before.
 
 ## Exit codes
 

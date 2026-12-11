@@ -1,0 +1,10 @@
+[
+  { "id": 1, "name": "test:unit", "stage": "test", "status": "success", "allow_failure": false },
+  { "id": 2, "name": "lint", "stage": "test", "status": "skipped", "allow_failure": false },
+  { "id": 3, "name": "deploy:review", "stage": "deploy", "status": "manual", "allow_failure": true },
+  { "id": 4, "name": "test:e2e", "stage": "test", "status": "failed", "allow_failure": false },
+  { "id": 5, "name": "audit", "stage": "test", "status": "failed", "allow_failure": true },
+  { "id": 6, "name": "build:docker", "stage": "build", "status": "canceled", "allow_failure": false },
+  { "id": 7, "name": "test:integration", "stage": "test", "status": "running", "allow_failure": false },
+  { "id": 8, "name": "package", "stage": "build", "status": "created", "allow_failure": false }
+]

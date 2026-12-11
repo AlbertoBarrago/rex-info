@@ -8,7 +8,7 @@
 
 <img src="demo/rex-info.gif" alt="rex-info demo: a side panel showing a feature branch one commit ahead of its upstream, changed files with line counts and a moving selection, the branch's commits since origin/main, an open pull request with passed, failing and pending checks, two worktrees whose Claude Code and Codex agents and dev server are listed after pressing p, and an agents section where the Claude Code agent's session title, last prompt, running tool and work steps show, one step moving to the next live" width="440">
 
-A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with a key. It sits beside the focused pane and shows that pane's repository: the git status with per-file line counts, the branch's commits since its base, its pull request with check results, the repository's worktrees, the coding agents and dev servers running in them, and what each agent is doing: its task, the steps it is working through and the tool it is running. It follows the repository live, and `enter` on a changed file opens it in Neovim.
+A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with a key. It sits beside the focused pane and shows that pane's repository: the git status with per-file line counts, the branch's commits since its base, its pull request (GitHub) or merge request (GitLab) with check results, the repository's worktrees, the coding agents and dev servers running in them, and what each agent is doing: its task, the steps it is working through and the tool it is running. It follows the repository live, and `enter` on a changed file opens it in Neovim.
 
 ```text
  rex-info                      12:25:00
@@ -43,11 +43,11 @@ A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with 
  j/k enter open / find o r p q quit
 ```
 
-It runs locally and never changes your repository: every git command is a read (`status`, `diff --numstat`, `log`, `worktree list`), the processes come from `ps` and `lsof`, which only read, the agents' activity from files they write, and the only network call is `gh pr view`. Its only runtime dependencies are Ink and React.
+It runs locally and never changes your repository: every git command is a read (`status`, `diff --numstat`, `log`, `worktree list`), the processes come from `ps` and `lsof`, which only read, the agents' activity from files they write, and the only network calls are `gh pr view` (GitHub) or `glab` reads of the merge request and its pipeline (GitLab). Its only runtime dependencies are Ink and React.
 
 ## Install
 
-Requires **Node.js 22+** and **git**. [gh](https://cli.github.com) (for the PR section), Rex and [rex-nvim](https://github.com/AlbertoBarrago/rex-nvim) are optional.
+Requires **Node.js 22+** and **git**. [gh](https://cli.github.com) (for GitHub pull requests), [glab](https://gitlab.com/gitlab-org/cli) (for GitLab merge requests), Rex and [rex-nvim](https://github.com/AlbertoBarrago/rex-nvim) are optional.
 
 ```sh
 npm install -g rex-info
@@ -156,7 +156,7 @@ rex-info open --list test             # just print the matches
 - **Header**: repository name, branch (or the detached sha), upstream with commits ahead (`↑`) and behind (`↓`) (or `ahead/behind unknown` when git cannot tell, for example when the upstream branch was deleted), and the time of the last update, or `refreshing`.
 - **Changes**: every changed file from `git status`, with its kind (`M` modified, `A` added, `D` deleted, `R` renamed, `C` copied, `T` type change, `U` conflict, `?` untracked; `*` after the letter means it has both staged and unstaged changes) and its lines added and removed against `HEAD`, staged and unstaged together. Untracked files show `new` without counts, binary files `bin`. If the counts cannot be read, the files are still listed under a `no line counts` warning. An untracked directory is one entry, as in `git status`.
 - **Commits**: the commits on this branch that its base lacks (`base..HEAD`). The base is what `origin/HEAD` points at, else the first of `origin/main`, `origin/master`, `main`, `master` that exists. On the base branch itself, or with no base, the last 10 commits instead.
-- **PR**: the pull request of the branch (`gh pr view`): number, title, state, and its checks counted as passed (`✔`, success, neutral, skipped), failed (`✖`, with the names of the failing ones) and pending (`●`). When there is none, the section says why: gh not installed, gh not logged in, no PR for the branch, no GitHub remote, or gh's own error.
+- **PR** (GitHub) or **MR** (GitLab): the pull request of the branch (`gh pr view`), or its newest open merge request (`glab`, see GitLab below): number (`PR #12`, `MR !12`), title, state, and its checks counted as passed (`✔`, success, neutral, skipped), failed (`✖`, with the names of the failing ones) and pending (`●`). When there is none, the section says why: gh or glab not installed, not logged in, no PR or MR for the branch, a host neither knows (named, with the `glab auth login` line to run), or their own error.
 - **Worktrees**: every worktree of the repository, the current one marked `●`, with `locked` and `prunable` flags. The heading counts the coding agents (`claude`, `codex`, `opencode`) and servers (processes listening on TCP) of yours whose working directory is inside a worktree, for example `WORKTREES 3 · 2 agents · 1 server`, and each worktree row ends with its own counts: `◆` agents, `■` servers (`◆2 ■1`). With `p`, each process gets a row under its worktree: `◆ claude  pid 1234  2h` (how long it has been running) or `■ node  :3000 :3001  pid 1235` (its ports: `:3000` when it listens on every address or on localhost, `192.168.1.5:3000` when only on that address). At most 6 such rows, the last one `+N more` when they do not fit. If `lsof` or `ps` is missing or the read fails, the detail view says so in one dim line (the heading does with `p` off), and `(some processes not readable)` means the list may miss some. The key bar shortens its labels in a narrow pane (`p procs`, then keys only).
 - **Processes**: your coding agents (`claude`, `codex`, `opencode`) and your processes listening on a TCP port, whose working directory is inside one of the worktrees, grouped by worktree: agents with pid and age, servers with their addresses (`*:3000`, `127.0.0.1:5173`, `[::1]:8080`) and pid. Read with `ps` and `lsof` (on macOS lsof lives in `/usr/sbin`, which is also tried when it is not on `PATH`). Agents are recognized by executable name only, so one started as `node .../cli.js` is not seen. A process whose directory could not be read is left out and the section says the list may be partial.
 
@@ -164,6 +164,42 @@ rex-info open --list test             # just print the matches
   - **Steps** come from `rex-info steps` (any agent: see below), else from Claude Code's own todo list.
   - **Status, title, prompt and tool** come from Claude Code's files, read only: `~/.claude/sessions/<pid>.json` (or under `$CLAUDE_CONFIG_DIR`), ignored when its start time does not match the process (a pid reused), and the last 256 KB of the session's transcript. These files are Claude Code's own, not a public format: when they change, the rows go away, the panel does not break. Codex and opencode show only their declared steps.
   - **Subagents** a Claude Code session starts (Agent tool, forks, workflow agents) show under it, one row each (`↳ description · tool`), from their own transcripts beside the session's: the ones at work, then the ones that ended in the last minute (`✓`), at most 8. Claude Code does not always mark a subagent as finished, so one counts as at work while it wrote in the last minute, or for up to 10 minutes while a tool call of its own is open.
+
+### GitLab
+
+The PR section picks the forge from the host of `origin`, with nothing to configure:
+
+- `github.com`: gh.
+- a host whose name contains `gitlab` (`gitlab.com`, `gitlab.example.com`): glab first.
+- any other host (a self-hosted GitLab such as `code.example.com`, a GitHub Enterprise) or no origin: gh first. gh decides "not a GitHub host" locally, so trying it costs no network call.
+
+When the first tool cannot tell (not installed, the host unknown to it, or gh logged out, since gh checks its login before it looks at the remote), the other one is asked.
+
+On GitLab the section shows the newest **open** merge request whose source branch is the current one (`glab mr list --source-branch`, then `glab mr view <iid>`), preferring one from the project itself over a fork's branch of the same name. A merged or closed MR is not shown: GitLab keeps every MR of a long-lived branch such as `develop`, and an old one would say nothing about the branch today.
+
+Its checks are the jobs of the MR's head pipeline (`glab api --paginate`, every page, on the MR's own host and in the pipeline's own project, so a fork's MR is counted too):
+
+- passed: `success`, `skipped`, an optional `manual` job (nobody has to start it), and a `failed` or `canceled` job with `allow_failure` (GitLab shows it as a warning);
+- failed: `failed`, `canceled`;
+- pending: anything not finished (`running`, `pending`, `created`, ...), and a required `manual` job (`allow_failure: false`), which blocks the pipeline until someone starts it.
+
+Trigger jobs (a pipeline that only starts downstream pipelines) are not counted. If the jobs cannot be read, the MR is still shown, with the reason where the counts would be (`checksError` in `--json`), never as `no checks`.
+
+#### The token
+
+rex-info never reads, stores or passes a token: glab holds it, and rex-info runs glab like any other read. To log glab in to your GitLab (once per host):
+
+1. In GitLab, your avatar → **Edit profile → Access tokens → Add new token** (a personal access token), with an expiry date and the scope `read_api`, which is all rex-info needs (use `api` only if you also want glab to write: create MRs, retry jobs). Copy it: GitLab shows it once.
+2. Log in, and paste the token when glab asks for it:
+
+   ```sh
+   glab auth login --hostname gitlab.example.com
+   ```
+
+   Answer *Token* to the login method, and pick the git protocol you use. glab keeps the token in the macOS Keychain (or the Secret Service on Linux); only when no keyring is available, in CI, or with `--insecure-storage` does it write it in plain text to `~/.config/glab-cli/config.yml`. `glab auth login` is interactive: run it in a terminal, not through a tool without one.
+3. Check it, from inside a repository of that host: `glab auth status` (it masks the token), then `rex-info doctor`, which should print `glab is logged in to <host>`.
+
+The panel started with `ctrl+b i` gets Rex's environment, not your shell's, so a `GITLAB_TOKEN` exported in `~/.zshrc` does not reach it: the glab login above does. `GITLAB_TOKEN` (with `GITLAB_HOST`) still works for `rex-info status` in a shell or in CI. When the token expires or is revoked, the section says `glab is not logged in`: create a new one and log in again. A host neither gh nor glab knows shows as `<host>: unknown to gh and glab (glab auth login --hostname <host>)`.
 
 Each section fails on its own: a broken gh or worktree list shows its error in place and leaves the others alone.
 
@@ -209,7 +245,7 @@ The command walks up its own process ancestry to the nearest `claude`, `codex` o
 }
 ```
 
-`upstream.ahead` and `upstream.behind` are `null` when unknown, and `status.data.countsError` explains missing line counts. `pr.error.kind` is `gh-missing`, `gh-unauthenticated`, `no-pr`, `not-github` or `other` (with `message`). `processes.error.kind` is `lsof-missing`, `ps-missing` or `other` (with `message`); `processes.data.partial` is true when some working directory could not be read. An agent may carry `activity`: `status`, `title`, `prompt`, `tool` (`name`, `detail`, `at`, `running`), `steps` (`source` `rex-info` or `todo`, `items` of `text`, `state` `done`/`active`/`pending`, `startedAt`, `finishedAt`, and `updatedAt`), `subagents` (`id`, `description`, `agentType`, `running`, `tool`, `updatedAt`) and `error` when one of its files could not be read; every field is optional. `worktree` is spelled as in the worktrees section, `cwd` is the physical path.
+`upstream.ahead` and `upstream.behind` are `null` when unknown, and `status.data.countsError` explains missing line counts. `pr.data.forge` is `github` or `gitlab` (`number` is the MR's `iid` on GitLab), and `pr.data.checksError` says why the checks are missing when they could not be read. `pr.error.kind` is `gh-missing`, `gh-unauthenticated`, `glab-missing`, `glab-unauthenticated`, `no-pr`, `not-github` (no GitHub or GitLab remote gh or glab knows, with `host` when origin has one) or `other` (with `message`). `processes.error.kind` is `lsof-missing`, `ps-missing` or `other` (with `message`); `processes.data.partial` is true when some working directory could not be read. An agent may carry `activity`: `status`, `title`, `prompt`, `tool` (`name`, `detail`, `at`, `running`), `steps` (`source` `rex-info` or `todo`, `items` of `text`, `state` `done`/`active`/`pending`, `startedAt`, `finishedAt`, and `updatedAt`), `subagents` (`id`, `description`, `agentType`, `running`, `tool`, `updatedAt`) and `error` when one of its files could not be read; every field is optional. `worktree` is spelled as in the worktrees section, `cwd` is the physical path.
 
 ### Agent skill
 
@@ -221,14 +257,15 @@ rex-info skill install
 
 ## Doctor
 
-`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), whether an executable lsof and `ps` are found (else the processes section stays empty), the rex CLI, whether the Rex action is installed and recent enough for `show`/`hide`, whether the agent skill is installed and up to date, rex-nvim, whether `REX_INFO_OPENER` works, and which opener files open with (and which ones `o` switches to). Only a missing git or an old Node make it exit 1.
+`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), glab and whether it is logged in to the host of the current directory's `origin` (else its default host; again only the exit status of `glab auth status --hostname`), whether an executable lsof and `ps` are found (else the processes section stays empty), the rex CLI, whether the Rex action is installed and recent enough for `show`/`hide`, whether the agent skill is installed and up to date, rex-nvim, whether `REX_INFO_OPENER` works, and which opener files open with (and which ones `o` switches to). Only a missing git or an old Node make it exit 1.
 
 ## Security
 
-- Every program (git, gh, rex-nvim, `$EDITOR`, the opener) is started with an argument list, never a shell string, and with a timeout (except an editor, which runs as long as you edit, and an app started detached).
+- Every program (git, gh, glab, rex-nvim, `$EDITOR`, the opener) is started with an argument list, never a shell string, and with a timeout (except an editor, which runs as long as you edit, and an app started detached).
 - `enter`, `/` and `rex-info open` open only a regular file that resolves inside the repository after symlinks, so a tracked symlink out of the project is refused. rex-nvim gets a `rex-nvim://open/...` link, so a file named like `a.ts:4` cannot be confused with another one.
-- Branch names, commit subjects, file names, PR titles and agent prompts, titles and steps are shown with control characters removed.
+- Branch names, commit subjects, file names, PR and MR titles, check and job names, and agent prompts, titles and steps are shown with control characters removed.
 - Claude Code's session files and transcripts are only read, and only their tail. `rex-info steps` writes only to its own state directory, with mode `0600`.
+- gh and glab hold their own tokens; rex-info never reads them, and `doctor` reads only the exit status of their `auth status`. glab runs with prompts, update checks and telemetry off.
 - git runs with `GIT_OPTIONAL_LOCKS=0`, so the panel never writes the index, even to refresh its stat data.
 
 ## Docs

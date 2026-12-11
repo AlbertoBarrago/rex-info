@@ -48,6 +48,7 @@ export function parsePr(json: string): PullRequest {
     throw new Error('unexpected output from gh pr view');
   }
   return {
+    forge: 'github',
     number: raw.number,
     title: String(raw.title ?? ''),
     state: String(raw.state ?? ''),
@@ -74,7 +75,9 @@ export function classifyGhFailure(r: ExecResult, branch: string | undefined): Pr
 }
 
 /**
- * The pull request of the checked-out branch. Every failure, including a
+ * The GitHub pull request of the checked-out branch, through gh. The PR
+ * section reads it through `readChangeRequest` (`forge.ts`), which picks
+ * GitHub or GitLab. Every failure, including a
  * missing gh, becomes an error value: the panel shows it and carries on.
  */
 export async function readPr(cwd: string, branch: string | undefined, runner: Runner = execRunner): Promise<Section<PullRequest, PrError>> {
@@ -91,6 +94,11 @@ export async function readPr(cwd: string, branch: string | undefined, runner: Ru
   }
 }
 
+/** How the forge names its change request: `PR #12` on GitHub, `MR !12` on GitLab. */
+export function prLabel(pr: PullRequest): { kind: 'PR' | 'MR'; ref: string } {
+  return pr.forge === 'gitlab' ? { kind: 'MR', ref: `!${pr.number}` } : { kind: 'PR', ref: `#${pr.number}` };
+}
+
 /** One line describing a PR error, shared by the text output and the panel. */
 export function describePrError(e: PrError): string {
   switch (e.kind) {
@@ -98,10 +106,14 @@ export function describePrError(e: PrError): string {
       return 'gh is not installed (brew install gh)';
     case 'gh-unauthenticated':
       return 'gh is not logged in (gh auth login)';
+    case 'glab-missing':
+      return 'glab is not installed (brew install glab)';
+    case 'glab-unauthenticated':
+      return 'glab is not logged in (glab auth login)';
     case 'no-pr':
       return e.branch ? `no pull request for ${e.branch}` : 'detached HEAD: no branch to look up';
     case 'not-github':
-      return 'no GitHub remote';
+      return e.host ? `${e.host}: unknown to gh and glab (glab auth login --hostname ${e.host})` : 'no GitHub or GitLab remote';
     case 'other':
       return e.message;
   }
