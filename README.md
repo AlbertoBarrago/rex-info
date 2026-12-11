@@ -267,7 +267,7 @@ rex-info skill install
 
 ## Doctor
 
-`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), glab and whether it is logged in to the host of the current directory's `origin` (else its default host; again only the exit status of `glab auth status --hostname`), whether an executable lsof and `ps` are found (else the processes section stays empty), the rex CLI, whether the Rex action is installed and recent enough for `show`/`hide`, whether the agent skill is installed and up to date, rex-nvim, whether `REX_INFO_OPENER` works, and which opener files open with (and which ones `o` switches to). Only a missing git or an old Node make it exit 1.
+`rex-info doctor` checks Node, git, gh and whether gh is logged in (it reads only the exit status of `gh auth status`, never its output), glab and whether it is logged in to the host of the current directory's `origin` (else its default host; again only the exit status of `glab auth status --hostname`), whether an executable lsof and `ps` are found (else the processes section stays empty), the rex CLI, whether the Rex action is installed, loaded (it asks Rex through `rex config check --json`, so a `require` wrapped in `pcall` or a helper counts too; without a working rex it looks for `require("rex-info")` in `init.lua` and says so) and equal to this version's copy (an edited copy, for `REX_INFO_BIN` or `EXTRA_PATH`, warns too), whether the agent skill is installed and up to date, rex-nvim, whether `REX_INFO_OPENER` works, and which opener files open with (and which ones `o` switches to). Only a missing git or an old Node make it exit 1.
 
 ## Security
 
