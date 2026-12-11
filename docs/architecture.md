@@ -204,4 +204,4 @@ Verified live on 2026-12-02 in a separate Rex session, driven with `rex do -b <b
 
 ## Not in v1
 
-Staging or any other write to the repository, PR review comments and the PR body, CI logs, multiple remotes (only `origin` is considered for the base), a Neovim plugin, a CI workflow.
+Staging or any other write to the repository, PR review comments and the PR body, CI logs, multiple remotes (only `origin` is considered for the base), a Neovim plugin.

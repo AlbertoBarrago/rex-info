@@ -39,6 +39,7 @@ A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with 
    ▸ write the reader             4m
    · test
    └ Bash: npm test               12s
+   ↳ Review the diff · Read       3s
 
  j/k enter open / find o r p q quit
 ```
@@ -102,6 +103,8 @@ rex-info status [-C DIR] [--json]     # one snapshot of the same data
 rex-info status --no-pr               # without the gh call (offline, scripts)
 rex-info show [-C DIR] [--block ID]   # show the panel beside this Rex pane (no focus change; no-op if shown)
 rex-info hide [--block ID]            # hide it
+rex-info open [-C DIR] QUERY          # open the file that best matches QUERY (see Opening files)
+              [--with CMD] [--list]   # with this opener; print the matches instead
 rex-info steps plan STEP...           # (agents) declare the work steps; the first one starts
 rex-info steps next [STEP]            # (agents) close the step in progress, start the next
 rex-info steps add STEP... | done | clear | show [--pid PID] [--json]
