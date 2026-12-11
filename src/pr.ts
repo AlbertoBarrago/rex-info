@@ -1,4 +1,4 @@
-import { execRunner, type ExecResult, type Runner } from './exec.js';
+import { execRunner, type ExecOptions, type ExecResult, type Runner } from './exec.js';
 import type { CheckSummary, PrError, PullRequest, Section } from './types.js';
 
 /** gh talks to the network: give it longer than git. */
@@ -83,9 +83,62 @@ export function classifyGhFailure(r: ExecResult, branch: string | undefined): Pr
 export async function readPr(cwd: string, branch: string | undefined, runner: Runner = execRunner): Promise<Section<PullRequest, PrError>> {
   // On a detached HEAD gh has no branch to look up; say so instead of asking it.
   if (branch === undefined) return { ok: false, error: { kind: 'no-pr' } };
+  const opts = { cwd, timeout: GH_TIMEOUT_MS, env: ghEnv() };
+  // `gh pr view 42` (or `#42`) means PR number 42, not the branch named `42`: such a branch is
+  // looked up by head instead. Every other name cannot be read as anything but a branch (git
+  // refuses names starting with `-` or holding `:`), and keeps the plain view.
+  if (NUMERIC_BRANCH.test(branch)) return readPrByHead(branch, opts, runner);
   // The branch is named, not left to gh: the PR must match the branch the git snapshot saw,
   // even if a checkout happened since.
-  const r = await runner('gh', ['pr', 'view', branch, '--json', PR_FIELDS], { cwd, timeout: GH_TIMEOUT_MS, env: ghEnv() });
+  const r = await runner('gh', ['pr', 'view', branch, '--json', PR_FIELDS], opts);
+  if (r.code !== 0 || r.error) return { ok: false, error: classifyGhFailure(r, branch) };
+  try {
+    return { ok: true, data: parsePr(r.stdout) };
+  } catch (e) {
+    return { ok: false, error: { kind: 'other', message: `cannot read gh output: ${(e as Error).message}` } };
+  }
+}
+
+/** Branch names `gh pr view` would take for a PR number: gh strips a leading `#` and reads a signed integer. */
+const NUMERIC_BRANCH = /^#?[+-]?[0-9]+$/;
+
+/** What `gh pr list --head` needs to say to pick a PR. */
+const HEAD_FIELDS = 'number,state,isCrossRepository';
+
+/**
+ * The number of the PR to show for a head branch, from `gh pr list --head
+ * --state all` (newest first), or undefined when there is none. An open PR
+ * before a closed or merged one, and within each, one from this repository
+ * before a fork's branch of the same name (the checkout is of this
+ * repository). Close to what `gh pr view <branch>` picks, not identical:
+ * gh also skips closed history when the head is the default branch.
+ */
+export function pickHeadPr(json: string): number | undefined {
+  const list = JSON.parse(json) as unknown;
+  if (!Array.isArray(list)) throw new Error('unexpected output from gh pr list');
+  const prs = (list as Array<Record<string, unknown> | null>).filter((p): p is Record<string, unknown> => typeof p?.number === 'number');
+  const rank = (p: Record<string, unknown>): number => (p.state === 'OPEN' ? 0 : 2) + (p.isCrossRepository === true ? 1 : 0);
+  // A stable sort keeps gh's newest-first order within each rank.
+  const best = [...prs].sort((a, b) => rank(a) - rank(b))[0];
+  return best?.number as number | undefined;
+}
+
+/**
+ * A branch named like a PR number: picked by head with `gh pr list`, then read
+ * by number with `gh pr view`, which, unlike the list, pages through every
+ * check.
+ */
+async function readPrByHead(branch: string, opts: ExecOptions, runner: Runner): Promise<Section<PullRequest, PrError>> {
+  const list = await runner('gh', ['pr', 'list', `--head=${branch}`, '--state', 'all', '--limit', '50', '--json', HEAD_FIELDS], opts);
+  if (list.code !== 0 || list.error) return { ok: false, error: classifyGhFailure(list, branch) };
+  let number: number | undefined;
+  try {
+    number = pickHeadPr(list.stdout);
+  } catch (e) {
+    return { ok: false, error: { kind: 'other', message: `cannot read gh output: ${(e as Error).message}` } };
+  }
+  if (number === undefined) return { ok: false, error: { kind: 'no-pr', branch } };
+  const r = await runner('gh', ['pr', 'view', String(number), '--json', PR_FIELDS], opts);
   if (r.code !== 0 || r.error) return { ok: false, error: classifyGhFailure(r, branch) };
   try {
     return { ok: true, data: parsePr(r.stdout) };

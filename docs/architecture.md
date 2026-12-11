@@ -89,7 +89,7 @@ gh runs with `GH_PROMPT_DISABLED=1`, `GH_NO_UPDATE_NOTIFIER=1` and `LC_ALL=C`. g
 
 ### D5. PR checks
 
-`statusCheckRollup` mixes CheckRuns (`status`, `conclusion`) and commit StatusContexts (`state`). Passed: `SUCCESS`, `NEUTRAL`, `SKIPPED`. Failed: `FAILURE`, `ERROR`, `CANCELLED`, `TIMED_OUT`, `ACTION_REQUIRED`, `STARTUP_FAILURE`. Everything else, including any CheckRun not `COMPLETED` and `STALE`, is pending. On a detached HEAD gh is not asked at all.
+`statusCheckRollup` mixes CheckRuns (`status`, `conclusion`) and commit StatusContexts (`state`). Passed: `SUCCESS`, `NEUTRAL`, `SKIPPED`. Failed: `FAILURE`, `ERROR`, `CANCELLED`, `TIMED_OUT`, `ACTION_REQUIRED`, `STARTUP_FAILURE`. Everything else, including any CheckRun not `COMPLETED` and `STALE`, is pending. On a detached HEAD gh is not asked at all. A branch named like a PR number (`42`, `#42`, `+42`: gh strips `#` and reads a signed integer) is picked with `gh pr list --head=<branch> --state all --json number,state,isCrossRepository` (an open PR before a closed or merged one, this repository's before a fork's branch of the same name), then read with `gh pr view <number>`, because the list does not page through more than 100 checks. Close to `gh pr view <branch>`, not identical: gh also skips closed history when the head is the default branch. Other names cannot be mistaken (git refuses `-` at the start and `:`), so they keep the plain view.
 
 Checks that cannot be read do not fail the section: on GitLab the MR is the answer and its jobs a second call, so a failing jobs call keeps the MR and sets `checksError`, shown where the counts would be instead of "no checks".
 
