@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- A branch named like a PR number (`42`, `#42`) no longer shows that PR: gh reads such a selector as a number, so these branches are looked up with `gh pr list --head` (the open PR, else the newest, as `gh pr view` picks).
+
 ## [0.4.0] - 2026-12-11
 
 GitLab merge requests in the PR section.

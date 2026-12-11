@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { ExecResult, Runner } from '../src/exec.js';
-import { describePrError, parsePr, PR_FIELDS, readPr, summarizeChecks } from '../src/pr.js';
+import { describePrError, parsePr, pickHeadPr, PR_FIELDS, readPr, summarizeChecks } from '../src/pr.js';
 import { ROOT } from './helpers.js';
 
 const fixture = (name: string): string => readFileSync(join(ROOT, 'test', 'fixtures', name), 'utf8');
@@ -82,6 +82,36 @@ describe('pull request', () => {
     const pr = await readPr('/repo', 'feat/x', fake({ code: 0, stdout: '{"oops":', stderr: '' }));
     assert.ok(!pr.ok);
     assert.equal(pr.error.kind, 'other');
+  });
+
+  it('looks up a branch named like a PR number by head, never as that PR', async () => {
+    const pr42 = JSON.parse(fixture('pr-mixed-checks.json')) as Record<string, unknown>;
+    for (const branch of ['42', '#42']) {
+      const runner = fake({ code: 0, stdout: JSON.stringify([{ ...pr42, number: 7 }]), stderr: '' });
+      const pr = await readPr('/repo', branch, runner);
+      assert.deepEqual(runner.calls, [{ program: 'gh', args: ['pr', 'list', `--head=${branch}`, '--state', 'all', '--limit', '20', '--json', PR_FIELDS] }]);
+      assert.ok(pr.ok);
+      assert.equal(pr.data.number, 7);
+    }
+    const none = await readPr('/repo', '42', fake({ code: 0, stdout: '[]', stderr: '' }));
+    assert.ok(!none.ok);
+    assert.deepEqual(none.error, { kind: 'no-pr', branch: '42' });
+  });
+
+  it('picks the open PR of a head before a newer merged one, as gh pr view does', () => {
+    const list = [
+      { number: 9, state: 'MERGED' },
+      { number: 5, state: 'OPEN' },
+    ];
+    assert.equal((JSON.parse(pickHeadPr(JSON.stringify(list))!) as { number: number }).number, 5);
+    assert.equal((JSON.parse(pickHeadPr(JSON.stringify([list[0]]))!) as { number: number }).number, 9);
+    assert.throws(() => pickHeadPr('{}'), /unexpected output/);
+  });
+
+  it('keeps the plain view for names that only contain digits', async () => {
+    const runner = fake({ code: 0, stdout: fixture('pr-mixed-checks.json'), stderr: '' });
+    await readPr('/repo', 'fix-42', runner);
+    assert.equal(runner.calls[0]?.args[1], 'view');
   });
 
   it('does not ask gh on a detached HEAD', async () => {

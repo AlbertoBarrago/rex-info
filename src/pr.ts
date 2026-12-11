@@ -1,4 +1,4 @@
-import { execRunner, type ExecResult, type Runner } from './exec.js';
+import { execRunner, type ExecOptions, type ExecResult, type Runner } from './exec.js';
 import type { CheckSummary, PrError, PullRequest, Section } from './types.js';
 
 /** gh talks to the network: give it longer than git. */
@@ -83,12 +83,43 @@ export function classifyGhFailure(r: ExecResult, branch: string | undefined): Pr
 export async function readPr(cwd: string, branch: string | undefined, runner: Runner = execRunner): Promise<Section<PullRequest, PrError>> {
   // On a detached HEAD gh has no branch to look up; say so instead of asking it.
   if (branch === undefined) return { ok: false, error: { kind: 'no-pr' } };
+  const opts = { cwd, timeout: GH_TIMEOUT_MS, env: ghEnv() };
+  // `gh pr view 42` (or `#42`) means PR number 42, not the branch named `42`: such a branch is
+  // looked up by head instead. Every other name cannot be read as anything but a branch (git
+  // refuses names starting with `-` or holding `:`), and keeps the plain view.
+  if (NUMERIC_BRANCH.test(branch)) return readPrByHead(branch, opts, runner);
   // The branch is named, not left to gh: the PR must match the branch the git snapshot saw,
   // even if a checkout happened since.
-  const r = await runner('gh', ['pr', 'view', branch, '--json', PR_FIELDS], { cwd, timeout: GH_TIMEOUT_MS, env: ghEnv() });
+  const r = await runner('gh', ['pr', 'view', branch, '--json', PR_FIELDS], opts);
   if (r.code !== 0 || r.error) return { ok: false, error: classifyGhFailure(r, branch) };
   try {
     return { ok: true, data: parsePr(r.stdout) };
+  } catch (e) {
+    return { ok: false, error: { kind: 'other', message: `cannot read gh output: ${(e as Error).message}` } };
+  }
+}
+
+/** Branch names `gh pr view` would take for a PR number. */
+const NUMERIC_BRANCH = /^#?[0-9]+$/;
+
+/**
+ * Picks what `gh pr view <branch>` would show from `gh pr list --head
+ * --state all` (newest first): the open PR, else the newest.
+ */
+export function pickHeadPr(json: string): string | undefined {
+  const list = JSON.parse(json) as unknown;
+  if (!Array.isArray(list)) throw new Error('unexpected output from gh pr list');
+  const prs = list as Array<Record<string, unknown>>;
+  const pick = prs.find((p) => p?.state === 'OPEN') ?? prs[0];
+  return pick === undefined ? undefined : JSON.stringify(pick);
+}
+
+async function readPrByHead(branch: string, opts: ExecOptions, runner: Runner): Promise<Section<PullRequest, PrError>> {
+  const r = await runner('gh', ['pr', 'list', `--head=${branch}`, '--state', 'all', '--limit', '20', '--json', PR_FIELDS], opts);
+  if (r.code !== 0 || r.error) return { ok: false, error: classifyGhFailure(r, branch) };
+  try {
+    const pick = pickHeadPr(r.stdout);
+    return pick === undefined ? { ok: false, error: { kind: 'no-pr', branch } } : { ok: true, data: parsePr(pick) };
   } catch (e) {
     return { ok: false, error: { kind: 'other', message: `cannot read gh output: ${(e as Error).message}` } };
   }
