@@ -228,14 +228,18 @@ describe('panel plumbing', () => {
       calls++;
       resolveFirst();
     }, 50);
+    // Ref'd on purpose: the watchers are not persistent, so this timer is what keeps the event loop
+    // alive until the event arrives. Unref'd, Node could end the loop first (seen on Linux, Node 22).
+    let guard: NodeJS.Timeout | undefined;
     try {
       assert.equal(w.watching, true);
       commit(dir, 'second', { 'b.txt': 'b\n' });
-      const outcome = await Promise.race([first.then(() => 'changed'), new Promise((r) => setTimeout(() => r('timeout'), 5_000).unref())]);
+      const outcome = await Promise.race([first.then(() => 'changed'), new Promise((r) => (guard = setTimeout(() => r('timeout'), 5_000)))]);
       assert.equal(outcome, 'changed');
       // A commit writes the index, objects and a ref: still one call after the debounce.
       assert.equal(calls, 1);
     } finally {
+      clearTimeout(guard);
       w.close();
     }
   });
