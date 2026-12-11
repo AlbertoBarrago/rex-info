@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { execRunner, type ExecResult, type Runner } from '../src/exec.js';
-import { findBase, findRepo, gitEnv, parseNumstat, parseStatus, parseWorktrees, readCommits, readStatus, readWorktrees } from '../src/git.js';
+import { findBase, findRepo, gitEnv, parseNumstat, parseStatus, parseWorktrees, readCommits, readOperation, readStatus, readWorktrees } from '../src/git.js';
 import { gitSnapshot } from '../src/snapshot.js';
 import { bare, commit, configure, git, repo, tempDir, write } from './helpers.js';
 
@@ -321,5 +322,141 @@ describe('robustness against config and races', () => {
     assert.deepEqual(info.commits.data.commits.map((c) => c.subject), ['initial']);
     assert.ok(runner.calls.find((c) => c[0] === 'diff')!.includes(before));
     assert.ok(runner.calls.find((c) => c[0] === 'log')!.includes(before));
+  });
+});
+
+/** Runs git where a non-zero exit is the point (a conflicting merge), and returns its status. */
+const gitMayFail = (cwd: string, ...args: string[]): number | null =>
+  spawnSync('git', args, { cwd, stdio: 'ignore', env: { ...process.env, GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true' } }).status;
+
+/** A repository where `main` and `side` change the same line of a.txt. */
+function conflicting(): string {
+  const dir = repo({ 'a.txt': 'base\n' });
+  git(dir, 'checkout', '-q', '-b', 'side');
+  commit(dir, 'side 1', { 'a.txt': 'side\n' });
+  commit(dir, 'side 2', { 'b.txt': 'two\n' });
+  git(dir, 'checkout', '-q', 'main');
+  commit(dir, 'main', { 'a.txt': 'main\n' });
+  return dir;
+}
+
+describe('repository state', () => {
+  it('reports no operation and no stash in a quiet repository', async () => {
+    const status = await readStatus(await findRepo(repo({ 'a.txt': 'a\n' })));
+    assert.equal(status.operation, undefined);
+    assert.equal(status.stashes, 0);
+  });
+
+  it('reads a merge stopped on a conflict', async () => {
+    const dir = conflicting();
+    assert.notEqual(gitMayFail(dir, 'merge', 'side'), 0);
+    assert.deepEqual((await readStatus(await findRepo(dir))).operation, { kind: 'merge' });
+  });
+
+  it('reads a rebase stopped on a conflict, with its step', async () => {
+    const dir = conflicting();
+    git(dir, 'checkout', '-q', 'side');
+    assert.notEqual(gitMayFail(dir, 'rebase', 'main'), 0);
+    assert.deepEqual((await readStatus(await findRepo(dir))).operation, { kind: 'rebase', step: 1, total: 2 });
+  });
+
+  it('reads a cherry-pick and a revert stopped on a conflict', async () => {
+    const dir = conflicting();
+    const sideFirst = git(dir, 'rev-parse', 'side~1');
+    assert.notEqual(gitMayFail(dir, 'cherry-pick', sideFirst), 0);
+    assert.deepEqual(readOperation((await findRepo(dir)).gitDir), { kind: 'cherry-pick' });
+    git(dir, 'cherry-pick', '--abort');
+    commit(dir, 'main again', { 'a.txt': 'main again\n' });
+    assert.notEqual(gitMayFail(dir, 'revert', '--no-edit', 'HEAD~1'), 0);
+    assert.deepEqual(readOperation((await findRepo(dir)).gitDir), { kind: 'revert' });
+  });
+
+  it('reads a bisect', async () => {
+    const dir = conflicting();
+    git(dir, 'bisect', 'start');
+    assert.deepEqual(readOperation((await findRepo(dir)).gitDir), { kind: 'bisect' });
+  });
+
+  it("reads each worktree's own operation from its own git dir", async () => {
+    const dir = conflicting();
+    const other = join(tempDir(), 'wt');
+    git(dir, 'worktree', 'add', '-q', other, 'side');
+    assert.notEqual(gitMayFail(other, 'rebase', 'main'), 0);
+    assert.equal((await readStatus(await findRepo(dir))).operation, undefined);
+    assert.equal((await readStatus(await findRepo(other))).operation?.kind, 'rebase');
+  });
+
+  it('keeps the operation without a step when a counter is malformed or out of range', () => {
+    const gitDir = tempDir();
+    const files = (dir: string, entries: Record<string, string>): void => {
+      rmSync(join(gitDir, dir), { recursive: true, force: true });
+      mkdirSync(join(gitDir, dir));
+      for (const [name, text] of Object.entries(entries)) writeFileSync(join(gitDir, dir, name), text);
+    };
+    // A valid total beside a malformed step, and the other way round: each alone drops the step.
+    files('rebase-merge', { msgnum: '3garbage\n', end: '7\n' });
+    assert.deepEqual(readOperation(gitDir), { kind: 'rebase' });
+    files('rebase-merge', { msgnum: '3\n', end: '-7\n' });
+    assert.deepEqual(readOperation(gitDir), { kind: 'rebase' });
+    rmSync(join(gitDir, 'rebase-merge'), { recursive: true });
+    // git am between its last patch and its cleanup: next is past last.
+    files('rebase-apply', { applying: '', next: '6\n', last: '5\n' });
+    assert.deepEqual(readOperation(gitDir), { kind: 'am' });
+    files('rebase-apply', { applying: '', next: '2\n', last: '5\n' });
+    assert.deepEqual(readOperation(gitDir), { kind: 'am', step: 2, total: 5 });
+  });
+
+  it('counts rebase steps from the todo, so an edited todo shows at once', () => {
+    const gitDir = tempDir();
+    mkdirSync(join(gitDir, 'rebase-merge'));
+    writeFileSync(join(gitDir, 'rebase-merge', 'msgnum'), '2\n');
+    writeFileSync(join(gitDir, 'rebase-merge', 'end'), '4\n');
+    writeFileSync(join(gitDir, 'rebase-merge', 'done'), 'pick a1 one\npick b2 two\n');
+    // --edit-todo added an exec and a break; comments and blank lines are not steps.
+    writeFileSync(join(gitDir, 'rebase-merge', 'git-rebase-todo'), 'pick c3 three\nexec npm test\nbreak\npick d4 four\n\n# Commands:\n');
+    assert.deepEqual(readOperation(gitDir), { kind: 'rebase', step: 2, total: 6 });
+  });
+
+  it('reads a git am and an apply-backend rebase stopped on a conflict', async () => {
+    const dir = conflicting();
+    const patches = tempDir();
+    git(dir, 'format-patch', '-q', '-o', patches, 'main..side');
+    assert.notEqual(gitMayFail(dir, 'am', '-q', join(patches, '0001-side-1.patch'), join(patches, '0002-side-2.patch')), 0);
+    assert.deepEqual(readOperation((await findRepo(dir)).gitDir), { kind: 'am', step: 1, total: 2 });
+    git(dir, 'am', '--abort');
+    git(dir, 'checkout', '-q', 'side');
+    assert.notEqual(gitMayFail(dir, 'rebase', '--apply', 'main'), 0);
+    assert.deepEqual(readOperation((await findRepo(dir)).gitDir), { kind: 'rebase', step: 1, total: 2 });
+  });
+
+  it('still reads a cherry-pick sequence once its conflict was committed by hand', async () => {
+    const dir = conflicting();
+    assert.notEqual(gitMayFail(dir, 'cherry-pick', 'main..side'), 0);
+    write(dir, { 'a.txt': 'resolved\n' });
+    git(dir, 'add', 'a.txt');
+    // Committing by hand clears CHERRY_PICK_HEAD; the sequence still waits for --continue.
+    git(dir, 'commit', '-q', '--no-edit');
+    const gitDir = (await findRepo(dir)).gitDir;
+    assert.equal(existsSync(join(gitDir, 'CHERRY_PICK_HEAD')), false);
+    assert.deepEqual(readOperation(gitDir), { kind: 'cherry-pick' });
+  });
+
+  it('counts stash entries, and says unknown when git stash list fails', async () => {
+    const dir = repo({ 'a.txt': 'a\n' });
+    write(dir, { 'a.txt': 'one\n' });
+    git(dir, 'stash', '-q');
+    write(dir, { 'a.txt': 'two\n' });
+    git(dir, 'stash', '-q');
+    const paths = await findRepo(dir);
+    assert.equal((await readStatus(paths)).stashes, 2);
+    const failingStash: Runner = (program, args, opts) =>
+      args[0] === 'stash' ? Promise.resolve<ExecResult>({ code: null, stdout: '', stderr: '', error: { message: 'git timed out', timedOut: true } }) : execRunner(program, args, opts);
+    const status = await readStatus(paths, failingStash);
+    assert.equal(status.stashes, null);
+    assert.equal(status.branch, 'main');
+    // Only object ids count: a config such as log.showSignature can print other lines.
+    const noisy: Runner = (program, args, opts) =>
+      args[0] === 'stash' ? Promise.resolve<ExecResult>({ code: 0, stdout: `${'a'.repeat(40)}\ngpg: Good signature from "x"\n\n${'b'.repeat(64)}\n`, stderr: '' }) : execRunner(program, args, opts);
+    assert.equal((await readStatus(paths, noisy)).stashes, 2);
   });
 });

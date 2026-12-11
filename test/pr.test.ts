@@ -36,6 +36,22 @@ describe('pull request', () => {
     assert.deepEqual(pr.data.checks, { pass: 3, fail: 3, pending: 2, failing: ['test (macos-latest)', 'lint', 'coverage'] });
   });
 
+  it('reads the review decision and conflicts, and leaves them out when gh does not know', () => {
+    const base = JSON.parse(fixture('pr-mixed-checks.json')) as Record<string, unknown>;
+    const parse = (extra: Record<string, unknown>) => parsePr(JSON.stringify({ ...base, ...extra }));
+    assert.equal(parse({ reviewDecision: 'APPROVED' }).review, 'approved');
+    assert.equal(parse({ reviewDecision: 'CHANGES_REQUESTED' }).review, 'changes-requested');
+    assert.equal(parse({ reviewDecision: 'REVIEW_REQUIRED' }).review, 'review-required');
+    // An empty decision means no review is required.
+    assert.equal(parse({ reviewDecision: '' }).review, undefined);
+    assert.equal(parse({ mergeable: 'CONFLICTING' }).conflicts, true);
+    assert.equal(parse({ mergeable: 'MERGEABLE' }).conflicts, false);
+    // UNKNOWN while GitHub computes it: no answer, not "no conflicts".
+    assert.equal('conflicts' in parse({ mergeable: 'UNKNOWN' }), false);
+    assert.match(PR_FIELDS, /reviewDecision/);
+    assert.match(PR_FIELDS, /mergeable/);
+  });
+
   it('reads a draft with no checks', () => {
     const pr = parsePr(fixture('pr-draft-no-checks.json'));
     assert.equal(pr.isDraft, true);

@@ -95,6 +95,35 @@ function hostOf(url: string): string | undefined {
   }
 }
 
+/** `detailed_merge_status` values while GitLab is still computing mergeability. */
+const CHECKING = new Set(['unchecked', 'checking', 'preparing', 'approvals_syncing']);
+
+/**
+ * Review and conflicts from the MR's merge status fields. GitLab names one
+ * blocking reason at a time in `detailed_merge_status`, with no "approved"
+ * state, so the review is set only when that reason is `not_approved` or
+ * `requested_changes`: another blocker (a failing pipeline, open threads)
+ * hides it. Conflicts:
+ *
+ * - `detailed_merge_status` `conflict`: yes;
+ * - else `has_conflicts`, only once GitLab has finished checking: not while
+ *   `detailed_merge_status` is still `unchecked`, `checking`, `preparing` or
+ *   `approvals_syncing`, nor when the deprecated `merge_status` (absent from
+ *   glab's JSON, read when present) says a recheck runs; and not with
+ *   `commits_status`, where `has_conflicts` is also set for a missing or
+ *   empty source branch;
+ * - else unknown: absent, never "no conflicts".
+ */
+function reviewAndConflicts(raw: Record<string, unknown>): Pick<PullRequest, 'review' | 'conflicts'> {
+  const detailed = String(raw.detailed_merge_status ?? '');
+  const review = detailed === 'not_approved' ? 'review-required' : detailed === 'requested_changes' ? 'changes-requested' : undefined;
+  const legacy = raw.merge_status;
+  const checked = detailed !== '' && !CHECKING.has(detailed) && detailed !== 'commits_status' && (legacy === undefined || legacy === 'can_be_merged' || legacy === 'cannot_be_merged');
+  const conflicts =
+    detailed === 'conflict' ? true : checked && typeof raw.has_conflicts === 'boolean' ? raw.has_conflicts : undefined;
+  return { ...(review ? { review } : {}), ...(conflicts !== undefined ? { conflicts } : {}) };
+}
+
 /** Turns `glab mr view --output json` into a PullRequest with no checks yet, or throws on unexpected JSON. */
 export function parseMr(json: string): ParsedMr {
   const raw = JSON.parse(json) as Record<string, unknown>;
@@ -121,6 +150,7 @@ export function parseMr(json: string): ParsedMr {
       url,
       isDraft: raw.draft === true || raw.work_in_progress === true,
       checks: { pass: 0, fail: 0, pending: 0, failing: [] },
+      ...reviewAndConflicts(raw),
     },
     ...(pipeline ? { pipeline } : {}),
     ...(pipelineError ? { pipelineError } : {}),

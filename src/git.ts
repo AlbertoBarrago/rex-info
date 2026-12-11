@@ -1,6 +1,7 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { execRunner, type ExecResult, type Runner } from './exec.js';
-import type { ChangedFile, ChangeKind, Commit, Commits, GitStatus, RepoPaths, Worktree } from './types.js';
+import type { ChangedFile, ChangeKind, Commit, Commits, GitOperation, GitStatus, RepoPaths, Worktree } from './types.js';
 
 /** Raised when the directory is not inside a git working tree. */
 export class NotARepoError extends Error {
@@ -214,8 +215,98 @@ export const STATUS_ARGS = ['status', '--porcelain=v2', '-z', '--branch', '--unt
  * commit `git status` saw. When the counts cannot be read, the file list is
  * kept and the failure goes into `countsError`.
  */
+/** A positive integer from a one-line marker file (`rebase-merge/msgnum`), or undefined when missing, unreadable or not a whole number. */
+function readCount(path: string): number | undefined {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8').trim();
+  } catch {
+    // Missing or unreadable: the operation is still reported, without its step.
+    return undefined;
+  }
+  if (!/^[0-9]+$/.test(text)) return undefined;
+  const n = Number(text);
+  return n > 0 ? n : undefined;
+}
+
+/** The commands of a sequencer todo file (`pick`, `exec`, `break`, ...): its lines that are neither blank nor comments. */
+function readCommands(path: string): string[] | undefined {
+  try {
+    return readFileSync(path, 'utf8')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l !== '' && !l.startsWith('#'));
+  } catch {
+    // Missing or unreadable: the caller falls back to the counter files.
+    return undefined;
+  }
+}
+
+/** A step only when it makes sense (`1 <= step <= total`): `git am` briefly reads 6/5 between its last patch and its cleanup. */
+function progress(step: number | undefined, total: number | undefined): Pick<GitOperation, 'step' | 'total'> {
+  return step !== undefined && total !== undefined && step >= 1 && step <= total ? { step, total } : {};
+}
+
+/**
+ * The operation git left in progress in this worktree, from the files in its
+ * git dir (the per-worktree one: each worktree has its own merge or rebase).
+ * Only file reads, no git process: this runs on every refresh. One label
+ * wins when several apply (a conflicted merge inside `rebase --rebase-merges`,
+ * a bisect under anything), in this order:
+ *
+ * - a rebase: merge backend `rebase-merge/`, whose step counts the commands
+ *   done (`done`) against those plus the ones left (`git-rebase-todo`), so
+ *   `--edit-todo` shows at once (else `msgnum`/`end`); apply backend
+ *   `rebase-apply/` (`next`/`last`), which `git am` also uses, told apart by
+ *   its `applying` file;
+ * - a merge (`MERGE_HEAD`);
+ * - a cherry-pick or revert: `CHERRY_PICK_HEAD`/`REVERT_HEAD`, else the first
+ *   command of `sequencer/todo` (a sequence whose conflict was committed by
+ *   hand still waits for `--continue`). With the reftable backend those heads
+ *   are refs, not files, so a single stopped cherry-pick or revert there is
+ *   not seen;
+ * - a bisect (`BISECT_LOG`).
+ */
+export function readOperation(gitDir: string): GitOperation | undefined {
+  const at = (...parts: string[]): string => join(gitDir, ...parts);
+  if (existsSync(at('rebase-merge'))) {
+    const done = readCommands(at('rebase-merge', 'done'));
+    const todo = readCommands(at('rebase-merge', 'git-rebase-todo'));
+    const counted = done !== undefined && todo !== undefined ? progress(done.length, done.length + todo.length) : {};
+    return { kind: 'rebase', ...('step' in counted ? counted : progress(readCount(at('rebase-merge', 'msgnum')), readCount(at('rebase-merge', 'end')))) };
+  }
+  if (existsSync(at('rebase-apply'))) {
+    const kind = existsSync(at('rebase-apply', 'applying')) ? 'am' : 'rebase';
+    return { kind, ...progress(readCount(at('rebase-apply', 'next')), readCount(at('rebase-apply', 'last'))) };
+  }
+  if (existsSync(at('MERGE_HEAD'))) return { kind: 'merge' };
+  if (existsSync(at('CHERRY_PICK_HEAD'))) return { kind: 'cherry-pick' };
+  if (existsSync(at('REVERT_HEAD'))) return { kind: 'revert' };
+  const next = readCommands(at('sequencer', 'todo'))?.[0]?.split(/\s+/)[0];
+  if (next === 'pick' || next === 'p') return { kind: 'cherry-pick' };
+  if (next === 'revert') return { kind: 'revert' };
+  if (existsSync(at('BISECT_LOG'))) return { kind: 'bisect' };
+  return undefined;
+}
+
+/** An object id as `%H` prints it: 40 (SHA-1) or 64 (SHA-256) hex digits. */
+const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** How many stash entries there are (`git stash list`, read only), or null when git cannot tell. */
+async function readStashCount(repo: RepoPaths, runner: Runner): Promise<number | null> {
+  // The runner, not git(): a timeout here must leave the count unknown, not fail the whole status.
+  // --no-show-signature: with log.showSignature set, a signed entry would add verification lines.
+  const r = await runner('git', ['stash', 'list', '--no-show-signature', '--format=%H'], { cwd: repo.root, env: gitEnv() });
+  if (r.error || r.code !== 0) return null;
+  // Only object ids count, whatever else a config makes git print.
+  return r.stdout.split('\n').filter((l) => OID.test(l.trim())).length;
+}
+
 export async function readStatus(repo: RepoPaths, runner: Runner = execRunner): Promise<GitStatus> {
-  const status = parseStatus(await gitOut(runner, repo.root, STATUS_ARGS), repo.root);
+  const [text, stashes] = await Promise.all([gitOut(runner, repo.root, STATUS_ARGS), readStashCount(repo, runner)]);
+  const base = parseStatus(text, repo.root);
+  const operation = readOperation(repo.gitDir);
+  const status: GitStatus = { ...base, stashes, ...(operation ? { operation } : {}) };
   if (status.files.length === 0) return status;
   let stats: Map<string, NumstatEntry>;
   try {

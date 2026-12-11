@@ -4,7 +4,7 @@ import type { CheckSummary, PrError, PullRequest, Section } from './types.js';
 /** gh talks to the network: give it longer than git. */
 export const GH_TIMEOUT_MS = 20_000;
 
-export const PR_FIELDS = 'number,title,state,url,isDraft,statusCheckRollup';
+export const PR_FIELDS = 'number,title,state,url,isDraft,statusCheckRollup,reviewDecision,mergeable';
 
 /** gh must never wait for input or print update notices into our output. */
 function ghEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -41,6 +41,13 @@ export function summarizeChecks(rollup: unknown): CheckSummary {
   return summary;
 }
 
+/** gh's `reviewDecision`; an empty one means no review is required. */
+const REVIEW: Record<string, NonNullable<PullRequest['review']>> = {
+  APPROVED: 'approved',
+  CHANGES_REQUESTED: 'changes-requested',
+  REVIEW_REQUIRED: 'review-required',
+};
+
 /** Turns `gh pr view --json` output into a PullRequest, or throws on unexpected JSON. */
 export function parsePr(json: string): PullRequest {
   const raw = JSON.parse(json) as Record<string, unknown>;
@@ -55,6 +62,9 @@ export function parsePr(json: string): PullRequest {
     url: String(raw.url ?? ''),
     isDraft: raw.isDraft === true,
     checks: summarizeChecks(raw.statusCheckRollup),
+    ...(REVIEW[String(raw.reviewDecision)] ? { review: REVIEW[String(raw.reviewDecision)] } : {}),
+    // MERGEABLE or CONFLICTING; UNKNOWN while GitHub computes it, which says nothing.
+    ...(raw.mergeable === 'CONFLICTING' || raw.mergeable === 'MERGEABLE' ? { conflicts: raw.mergeable === 'CONFLICTING' } : {}),
   };
 }
 

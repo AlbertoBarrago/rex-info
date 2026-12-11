@@ -110,6 +110,24 @@ describe('GitLab merge request', () => {
     assert.deepEqual(parseNdjson('{"a":1}\n\n{"a":2}\n[]\n'), [{ a: 1 }, { a: 2 }]);
   });
 
+  it('reads review and conflicts from the merge status, never guessing while GitLab checks', () => {
+    const base = JSON.parse(fixture('gitlab-mr.json')) as Record<string, unknown>;
+    const parse = (extra: Record<string, unknown>) => parseMr(JSON.stringify({ ...base, ...extra })).pr;
+    // The fixture: not_approved, no conflicts.
+    assert.equal(parse({}).review, 'review-required');
+    assert.equal(parse({}).conflicts, false);
+    assert.equal(parse({ detailed_merge_status: 'requested_changes' }).review, 'changes-requested');
+    assert.equal(parse({ detailed_merge_status: 'mergeable' }).review, undefined);
+    assert.equal(parse({ detailed_merge_status: 'conflict', has_conflicts: false }).conflicts, true);
+    assert.equal(parse({ has_conflicts: true, detailed_merge_status: 'mergeable' }).conflicts, true);
+    assert.equal('conflicts' in parse({ detailed_merge_status: 'checking', has_conflicts: false }), false);
+    // has_conflicts is also set for a missing or empty source branch.
+    assert.equal('conflicts' in parse({ detailed_merge_status: 'commits_status', has_conflicts: true }), false);
+    // The deprecated merge_status, when glab passes it on, says a recheck runs.
+    assert.equal('conflicts' in parse({ detailed_merge_status: 'ci_must_pass', merge_status: 'cannot_be_merged_recheck', has_conflicts: false }), false);
+    assert.equal(parse({ detailed_merge_status: 'ci_must_pass', merge_status: 'can_be_merged', has_conflicts: false }).conflicts, false);
+  });
+
   it('counts a required manual job as pending: it blocks the pipeline until someone starts it', () => {
     assert.deepEqual(summarizeJobs([{ name: 'approve', status: 'manual', allow_failure: false }]), { pass: 0, fail: 0, pending: 1, failing: [] });
     assert.deepEqual(summarizeJobs([{ name: 'deploy', status: 'manual', allow_failure: true }]).pass, 1);

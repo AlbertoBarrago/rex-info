@@ -1,6 +1,6 @@
 import { describePrError, prLabel } from './pr.js';
 import { describeProcessesError } from './procs.js';
-import type { AgentActivity, AgentTool, ChangedFile, Endpoint, ProjectInfo, Step } from './types.js';
+import type { AgentActivity, AgentTool, ChangedFile, Endpoint, GitOperation, ProjectInfo, PullRequest, Step } from './types.js';
 
 /** The mark of a step, in the text output, `rex-info steps` and the panel. */
 export const STEP_MARK: Record<Step['state'], string> = { done: '✓', active: '▸', pending: '·' };
@@ -61,6 +61,32 @@ export function formatEndpoint(e: Endpoint): string {
   return e.address.includes(':') ? `[${e.address}]:${e.port}` : `${e.address}:${e.port}`;
 }
 
+const OPERATION_WORD: Record<GitOperation['kind'], string> = {
+  rebase: 'REBASING',
+  am: 'APPLYING',
+  merge: 'MERGING',
+  'cherry-pick': 'CHERRY-PICKING',
+  revert: 'REVERTING',
+  bisect: 'BISECTING',
+};
+
+/** `REBASING 3/7`, `MERGING`: the operation git left in progress, shared by the text output and the panel. */
+export function operationLabel(op: GitOperation): string {
+  return op.step !== undefined && op.total !== undefined ? `${OPERATION_WORD[op.kind]} ${op.step}/${op.total}` : OPERATION_WORD[op.kind];
+}
+
+const REVIEW_WORD: Record<NonNullable<PullRequest['review']>, string> = {
+  approved: 'approved',
+  'changes-requested': 'changes requested',
+  'review-required': 'review required',
+};
+
+/** The review and conflict state of an open PR, in words: `conflicts, changes requested`. Empty when there is nothing to say. */
+export function prStanding(pr: PullRequest): string[] {
+  if (pr.state !== 'OPEN') return [];
+  return [...(pr.conflicts ? ['conflicts'] : []), ...(pr.review ? [REVIEW_WORD[pr.review]] : [])];
+}
+
 /** Plain text for `rex-info status`: the same sections the panel shows. */
 export function formatText(info: ProjectInfo, now = Date.now()): string {
   const out: string[] = [];
@@ -78,6 +104,8 @@ export function formatText(info: ProjectInfo, now = Date.now()): string {
     const st = info.status.data;
     const branch = st.branch ?? `(detached ${st.head?.slice(0, 7) ?? '?'})`;
     line(`branch    ${branch}${st.unborn ? ' (no commits yet)' : ''}`);
+    if (st.operation) line(`state     ${operationLabel(st.operation)}`);
+    line(`stashes   ${st.stashes === null ? 'unknown (git stash list failed)' : (st.stashes ?? 0)}`);
     if (st.upstream) {
       const { ahead, behind } = st.upstream;
       line(`upstream  ${st.upstream.name}  ${ahead === null || behind === null ? 'ahead/behind unknown' : `ahead ${ahead}, behind ${behind}`}`);
@@ -112,6 +140,8 @@ export function formatText(info: ProjectInfo, now = Date.now()): string {
     const label = prLabel(pr);
     line(`${label.kind} ${label.ref} ${pr.title}`);
     line(`  ${pr.isDraft ? 'DRAFT' : pr.state}  ${pr.url}`);
+    const standing = prStanding(pr);
+    if (standing.length) line(`  ${standing.join(', ')}`);
     const ch = pr.checks;
     if (pr.checksError) line(`  checks: ${pr.checksError}`);
     else line(`  checks: ${ch.pass} pass, ${ch.fail} fail, ${ch.pending} pending`);
