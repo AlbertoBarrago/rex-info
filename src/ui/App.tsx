@@ -1,3 +1,5 @@
+import { PULSE_WINDOW_MS } from '../activity.js';
+import { mergePulse, type PulseHistory } from './pulse.js';
 import { type Key, useApp, useInput, useWindowSize } from 'ink';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { execRunner, type Runner } from '../exec.js';
@@ -29,8 +31,8 @@ export const PR_POLL_MS = 60_000;
  * changed the worktree paths, and on `r`.
  */
 export const PROCS_POLL_MS = 10_000;
-/** Clock for the relative commit dates and process ages. */
-const TICK_MS = 15_000;
+/** Clock for the relative commit dates, process ages and the pulse chart, which moves one column per 10 s. */
+const TICK_MS = 5_000;
 /** How long a status message stays before the key bar comes back. */
 const STATUS_MS = 6_000;
 
@@ -104,6 +106,8 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
   const [now, setNow] = useState(() => Date.now());
   const [procs, setProcs] = useState<Section<Processes, ProcessesError> | undefined>();
   const [showProcs, setShowProcs] = useState(false);
+  /** The agents' tool calls kept across process reads: one read's transcript tail may cover less than the chart. */
+  const [pulse, setPulse] = useState<PulseHistory | undefined>();
   const [finder, setFinder] = useState<FinderState | undefined>();
   /** `o` cycles through them and saves its choice, which leads them at the next start (D15). */
   const [openerInit] = useState(initialOpeners);
@@ -210,6 +214,7 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
           }
           if (!alive.current) return;
           setProcs(result);
+          setPulse((prev) => mergePulse(prev, result, Date.now(), PULSE_WINDOW_MS));
         } while (procsAgain.current);
       } finally {
         procsRun.current = undefined;
@@ -421,6 +426,7 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
       now={now}
       processes={procs}
       showProcesses={showProcs}
+      pulse={pulse}
     />
   );
 }

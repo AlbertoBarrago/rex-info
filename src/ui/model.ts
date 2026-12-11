@@ -1,4 +1,5 @@
 import type { GitInfo } from '../snapshot.js';
+import { MAX_PULSE_ROWS, MIN_PULSE_ROWS } from './pulse.js';
 import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Subagent, Worktree } from '../types.js';
 
 /**
@@ -43,6 +44,8 @@ export interface Budget {
   processNotes: number;
   /** Rows of the agents section, its heading and gap not included. 0 hides the section. */
   agents: number;
+  /** Bar rows of the pulse chart, its heading and gap not included. 0 hides it. */
+  pulse: number;
 }
 
 /** Rows outside the lists: header (2) and its margin, four section headings, three gaps, the key bar. */
@@ -62,6 +65,8 @@ const MIN_FILE_ROWS = 3;
 export const MIN_AGENT_ROWS = 4;
 /** The agents section's heading and the gap above it. */
 const AGENT_CHROME_ROWS = 2;
+/** The pulse chart's heading and the gap above it. */
+const PULSE_CHROME_ROWS = 2;
 
 /** What the process detail view adds to the worktree area, before the budget caps it. */
 export function processDemand(procs: Section<Processes, ProcessesError> | undefined, show: boolean): { rows: number; notes: number } {
@@ -85,6 +90,7 @@ export function budget(
   pr: Section<PullRequest, PrError> | undefined,
   procs: { rows: number; notes: number } = { rows: 0, notes: 0 },
   agentDemand = 0,
+  pulseDemand = false,
 ): Budget {
   const files = info?.status.ok ? info.status.data.files.length : 0;
   const commits = info?.commits.ok ? info.commits.data.commits.length : 0;
@@ -115,7 +121,10 @@ export function budget(
   let agents = reserved;
   if (reserved > 0) agents += Math.min(left, agentDemand - reserved);
   else if (agentDemand > 0 && left > AGENT_CHROME_ROWS) agents = Math.min(agentDemand, left - AGENT_CHROME_ROWS);
-  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents };
+  // The pulse chart is last in line: only rows nothing else wants, and only with room for a readable chart.
+  const unused = left - (agents - reserved) - (reserved === 0 && agents > 0 ? AGENT_CHROME_ROWS : 0) - PULSE_CHROME_ROWS;
+  const pulse = pulseDemand && unused >= MIN_PULSE_ROWS ? Math.min(unused, MAX_PULSE_ROWS) : 0;
+  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents, pulse };
 }
 
 /** `12:03:44` in local time. */

@@ -21,6 +21,8 @@ import {
   type AgentRow,
   viewportStart,
 } from './model.js';
+import { lastCall, PULSE_BUCKET_MS, pulseCells, pulseColumns, type PulseHistory, type PulseTone } from './pulse.js';
+import { PULSE_WINDOW_MS } from '../activity.js';
 
 /** The rex-scry / rex-usage palette, so the Rex panels look like one family. */
 export const COLOR = {
@@ -71,6 +73,8 @@ export interface PanelProps {
   processes?: Section<Processes, ProcessesError>;
   /** The `p` detail view: one row per process under its worktree. */
   showProcesses?: boolean;
+  /** Tool calls of the Claude Code agents, kept across reads. Undefined hides the pulse chart. */
+  pulse?: PulseHistory;
 }
 
 /** Marks for agents and servers, in the per-worktree counts and the detail rows. */
@@ -537,6 +541,47 @@ function Agents({ info, processes, rows, now }: { info: GitInfo; processes: Sect
   );
 }
 
+const PULSE_COLOR: Record<PulseTone, string | undefined> = { main: COLOR.ok, sub: COLOR.accent2, flat: COLOR.frame, none: undefined };
+
+/**
+ * The agents' tool calls as a scrolling bar chart, newest on the right: one
+ * column per 10 s, a flat line while idle, blank where nothing is known.
+ * `columns` is the room inside the panel's padding.
+ */
+function Pulse({ history, rows, columns, now }: { history: PulseHistory; rows: number; columns: number; now: number }) {
+  const count = Math.max(1, Math.min(columns, PULSE_WINDOW_MS / PULSE_BUCKET_MS));
+  const cols = pulseColumns(history, now, count);
+  const calls = cols.reduce((n, c) => n + (c ? c.main + c.sub : 0), 0);
+  const last = lastCall(history);
+  const span = `${Math.round((count * PULSE_BUCKET_MS) / 60_000) || 1}m`;
+  const extra = `${calls} calls/${span}${last !== undefined ? ` · last ${ago(now - last)}` : ''}`;
+  return (
+    <Box marginTop={1} flexDirection="column">
+      <Heading title="PULSE" extra={extra} />
+      {pulseCells(cols, rows).map((row, r) => (
+        <Text key={r} wrap="truncate">
+          {runs(row).map((run, i) => (
+            <Text key={i} color={PULSE_COLOR[run.tone]}>
+              {run.text}
+            </Text>
+          ))}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+/** Adjacent cells of one tone joined, so a row is a handful of Text nodes, not one per column. */
+function runs(cells: ReadonlyArray<{ ch: string; tone: PulseTone }>): Array<{ text: string; tone: PulseTone }> {
+  const out: Array<{ text: string; tone: PulseTone }> = [];
+  for (const c of cells) {
+    const prev = out[out.length - 1];
+    if (prev && prev.tone === c.tone) prev.text += c.ch;
+    else out.push({ text: c.ch, tone: c.tone });
+  }
+  return out;
+}
+
 /** The one line about the processes section itself in the detail view: its error, a partial read, or nothing running. */
 function ProcessNote({ processes }: { processes: Section<Processes, ProcessesError> }) {
   const text = !processes.ok
@@ -579,8 +624,8 @@ function KeyBar({ status, columns }: { status: Status | undefined; columns: numb
  * with `renderToString`. Sections stack top to bottom; each one shows its
  * own error instead of disappearing.
  */
-export function Panel({ info, pr, selected, width, height, refreshing, prLoading, status, now, processes, showProcesses = false }: PanelProps) {
-  const b = budget(height, info, pr, processDemand(processes, showProcesses), agentsDemand(processes));
+export function Panel({ info, pr, selected, width, height, refreshing, prLoading, status, now, processes, showProcesses = false, pulse }: PanelProps) {
+  const b = budget(height, info, pr, processDemand(processes, showProcesses), agentsDemand(processes), pulse !== undefined);
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={height}>
       <Header info={info} refreshing={refreshing} prLoading={prLoading} />
@@ -604,6 +649,7 @@ export function Panel({ info, pr, selected, width, height, refreshing, prLoading
             <Worktrees info={info} limit={b.worktrees} processes={processes} showProcesses={showProcesses} processRows={b.processes} noteRows={b.processNotes} now={now} />
           </Box>
           <Agents info={info} processes={processes} rows={b.agents} now={now} />
+          {pulse && b.pulse > 0 ? <Pulse history={pulse} rows={b.pulse} columns={Math.max(0, width - 2)} now={now} /> : null}
         </Box>
       ) : (
         <Box flexGrow={1} />

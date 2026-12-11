@@ -1,10 +1,10 @@
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { isMissing, readSmallFile, readTail } from './files.js';
+import { isMissing, readSmallFile, readTailInfo } from './files.js';
 import { parseLstart } from './procs.js';
 import { readStepsFile, stepsDir } from './steps.js';
-import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, RunningProcess, Step, Subagent } from './types.js';
+import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, RunningProcess, Step, Subagent } from './types.js';
 
 /**
  * How much of a Claude Code transcript is read, from its end. Transcripts
@@ -96,6 +96,12 @@ export interface TranscriptActivity {
   tool?: AgentTool;
   /** The last todo list Claude Code wrote with its TodoWrite tool. */
   todos?: AgentSteps;
+  /**
+   * With `since`: the tool calls made from `since` on, oldest first, and
+   * `earliest`, the oldest timestamp the text holds when it does not reach
+   * back to `since` (undefined when it does).
+   */
+  pulse?: { events: PulseEvent[]; earliest?: number };
 }
 
 type Json = Record<string, unknown>;
@@ -174,8 +180,12 @@ function isHumanTurn(rec: Json): boolean {
  * call of the current turn still waiting for its result (with parallel
  * calls, a later one can finish first), else the newest call.
  */
-export function parseTranscript(text: string, { sidechain = false }: { sidechain?: boolean } = {}): TranscriptActivity {
+export function parseTranscript(text: string, { sidechain = false, since }: { sidechain?: boolean; since?: number } = {}): TranscriptActivity {
   const out: TranscriptActivity = {};
+  const events: PulseEvent[] = [];
+  /** A record older than `since` was seen: the pulse needs nothing earlier. Always true without `since`. */
+  let pulseDone = since === undefined;
+  let earliest: number | undefined;
   const results = new Set<string>();
   let latest: AgentTool | undefined;
   let running: AgentTool | undefined;
@@ -193,6 +203,10 @@ export function parseTranscript(text: string, { sidechain = false }: { sidechain
     }
     if (typeof rec !== 'object' || rec === null || (!sidechain && rec.isSidechain === true)) continue;
     const at = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) : NaN;
+    if (!Number.isNaN(at)) {
+      if (since !== undefined && at < since) pulseDone = true;
+      earliest = earliest === undefined ? at : Math.min(earliest, at);
+    }
     if (rec.type === 'ai-title' && out.title === undefined) out.title = str(rec.aiTitle);
     else if (rec.type === 'last-prompt' && out.prompt === undefined) out.prompt = str(rec.lastPrompt);
     if (rec.type === 'user' && isHumanTurn(rec)) turnStart = true;
@@ -208,16 +222,25 @@ export function parseTranscript(text: string, { sidechain = false }: { sidechain
         const open = typeof part.id !== 'string' || !results.has(part.id);
         const detail = toolDetail(part.name, part.input);
         const tool: AgentTool = { name: part.name, ...(detail ? { detail } : {}), at: when, running: open };
+        // A call without a timestamp cannot be placed on the chart; one without an id gets a stable stand-in.
+        if (since !== undefined && !pulseDone && !Number.isNaN(at) && at >= since) {
+          events.push({ id: typeof part.id === 'string' ? part.id : `${at}:${i}:${j}`, at });
+        }
         latest ??= tool;
         if (open && !turnStart) running ??= tool;
       }
     }
     // Earlier records cannot change the tool once the turn's start (or a call still running) is behind.
     const toolSettled = latest !== undefined && (running !== undefined || turnStart);
-    if (out.title !== undefined && out.prompt !== undefined && out.todos !== undefined && toolSettled) break;
+    if (out.title !== undefined && out.prompt !== undefined && out.todos !== undefined && toolSettled && pulseDone) break;
   }
   const tool = running ?? latest;
   if (tool) out.tool = tool;
+  if (since !== undefined) {
+    events.reverse();
+    // Not reaching `since` with no timestamp at all: nothing in the text is known to be recent.
+    out.pulse = pulseDone ? { events } : { events, earliest: earliest ?? Number.POSITIVE_INFINITY };
+  }
   return out;
 }
 
@@ -240,6 +263,12 @@ export const MAX_SUBAGENTS = 8;
 export const MAX_SUBAGENT_READS = 32;
 /** Only the latest tool call of a subagent is needed: a smaller tail than the session's. */
 export const SUBAGENT_TAIL_BYTES = 64 * 1024;
+/**
+ * How far back the pulse chart's tool calls are collected. Equal to
+ * `SUBAGENT_TOOL_MS`: subagent files written before it are not read, so
+ * their calls could not be counted anyway.
+ */
+export const PULSE_WINDOW_MS = SUBAGENT_TOOL_MS;
 
 const SUBAGENT_FILE = /^agent-([\w-]+)\.jsonl$/;
 
@@ -264,8 +293,11 @@ function parseSubagentMeta(text: string): { description?: string; agentType?: st
   };
 }
 
-/** One subagent from its transcript and meta file; undefined when it ended too long ago to list. */
-async function readSubagent(file: string, mtime: number, now: number): Promise<Subagent | undefined> {
+/**
+ * One subagent from its transcript and meta file (`sub`, undefined when it ended too long ago to
+ * list), and its tool calls since the pulse window's start, whether listed or not.
+ */
+async function readSubagent(file: string, mtime: number, now: number): Promise<{ sub?: Subagent; events: PulseEvent[] }> {
   const id = SUBAGENT_FILE.exec(basename(file))![1]!;
   let meta: ReturnType<typeof parseSubagentMeta> = { finished: false };
   try {
@@ -273,12 +305,13 @@ async function readSubagent(file: string, mtime: number, now: number): Promise<S
   } catch (e) {
     if (!isMissing(e)) throw new Error(`${id}: ${message(e)}`);
   }
-  const t = parseTranscript(await readTail(file, SUBAGENT_TAIL_BYTES), { sidechain: true });
+  const t = parseTranscript((await readTailInfo(file, SUBAGENT_TAIL_BYTES)).text, { sidechain: true, since: now - PULSE_WINDOW_MS });
+  const events = (t.pulse?.events ?? []).map((e) => ({ id: `${id}:${e.id}`, at: e.at, subagent: true }));
   const age = now - mtime;
   const running = !meta.finished && age <= (t.tool?.running ? SUBAGENT_TOOL_MS : SUBAGENT_QUIET_MS);
-  if (!running && age > SUBAGENT_QUIET_MS) return undefined;
+  if (!running && age > SUBAGENT_QUIET_MS) return { events };
   const description = meta.description ?? meta.agentType;
-  return {
+  const sub: Subagent = {
     id,
     ...(description ? { description } : {}),
     ...(meta.agentType ? { agentType: meta.agentType } : {}),
@@ -286,6 +319,7 @@ async function readSubagent(file: string, mtime: number, now: number): Promise<S
     ...(t.tool ? { tool: running ? t.tool : { ...t.tool, running: false } } : {}),
     updatedAt: mtime,
   };
+  return { sub, events };
 }
 
 /**
@@ -296,7 +330,7 @@ async function readSubagent(file: string, mtime: number, now: number): Promise<S
  * write, at most `MAX_SUBAGENTS`. A file that cannot be read is skipped and
  * named in `error`, the others still listed.
  */
-export async function readSubagents(transcript: string, now: number): Promise<{ list: Subagent[]; error?: string }> {
+export async function readSubagents(transcript: string, now: number): Promise<{ list: Subagent[]; events: PulseEvent[]; error?: string }> {
   const root = join(transcript.replace(/\.jsonl$/, ''), 'subagents');
   const files = await agentFiles(root);
   let runs: string[] = [];
@@ -319,16 +353,18 @@ export async function readSubagents(transcript: string, now: number): Promise<{ 
   recent.sort((a, b) => b.mtime - a.mtime);
   const errors: string[] = [];
   const list: Subagent[] = [];
+  const events: PulseEvent[] = [];
   for (const { file, mtime } of recent.slice(0, MAX_SUBAGENT_READS)) {
     try {
-      const sub = await readSubagent(file, mtime, now);
+      const { sub, events: calls } = await readSubagent(file, mtime, now);
       if (sub) list.push(sub);
+      events.push(...calls);
     } catch (e) {
       if (!isMissing(e)) errors.push(message(e));
     }
   }
   list.sort((a, b) => Number(b.running) - Number(a.running) || b.updatedAt - a.updatedAt);
-  return { list: list.slice(0, MAX_SUBAGENTS), ...(errors.length ? { error: errors.join('; ') } : {}) };
+  return { list: list.slice(0, MAX_SUBAGENTS), events, ...(errors.length ? { error: errors.join('; ') } : {}) };
 }
 
 /** The session file of the first of `ids` that has one and whose start time matches, or undefined. */
@@ -367,10 +403,14 @@ export async function readClaudeActivity(dir: string, ids: readonly ProcessIdent
   const out: ClaudeActivity = session.status ? { status: session.status } : {};
   let t: TranscriptActivity;
   let transcript: string | undefined;
+  let whole: boolean;
+  const since = now - PULSE_WINDOW_MS;
   try {
     transcript = await findTranscript(dir, session);
     if (transcript === undefined) return out;
-    t = parseTranscript(await readTail(transcript, TRANSCRIPT_TAIL_BYTES));
+    const tail = await readTailInfo(transcript, TRANSCRIPT_TAIL_BYTES);
+    whole = tail.whole;
+    t = parseTranscript(tail.text, { since });
   } catch (e) {
     return { ...out, error: `transcript: ${(e as Error).message}` };
   }
@@ -379,10 +419,14 @@ export async function readClaudeActivity(dir: string, ids: readonly ProcessIdent
   try {
     subs = await readSubagents(transcript, now);
   } catch (e) {
-    subs = { list: [], error: message(e) };
+    subs = { list: [], events: [], error: message(e) };
   }
+  // A whole transcript that starts after `since` is a session that did nothing before it: known, not missing.
+  const known = whole || t.pulse?.earliest === undefined ? since : Math.min(now, t.pulse.earliest);
+  const pulse = { since: known, events: [...(t.pulse?.events ?? []), ...subs.events].sort((a, b) => a.at - b.at) };
   return {
     ...out,
+    pulse,
     ...(subs.list.length > 0 ? { subagents: subs.list } : {}),
     ...(subs.error ? { error: `subagents: ${subs.error}` } : {}),
     ...(t.title ? { title: t.title } : {}),
