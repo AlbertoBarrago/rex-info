@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```sh
 npm run dev -- status -C . --no-pr          # run from source (tsx src/cli.ts)
-npm run build                               # tsc to dist/ + chmod +x dist/cli.js
+npm run build                               # empty dist/, tsc to dist/, chmod +x dist/cli.js
 npm run typecheck
 npm test                                    # tsx --test test/*.test.ts (node:test)
 npx tsx --test test/git.test.ts             # single file
