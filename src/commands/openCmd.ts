@@ -1,8 +1,8 @@
-import { execRunner, type Runner } from './exec.js';
-import { rankPaths } from './fuzzy.js';
-import { findRepo, readProjectFiles } from './git.js';
-import { type Opener, openerCandidates, openerFrom, openFile, validateTarget } from './open.js';
-import { readSavedOpener } from './openerStore.js';
+import { execRunner, type Runner } from '../core/exec.js';
+import { rankPaths } from '../open/fuzzy.js';
+import { findRepo, readProjectFiles } from '../repo/git.js';
+import { type Opener, openerCandidates, openerFrom, openFile, validateTarget } from '../open/open.js';
+import { readSavedOpener } from '../open/openerStore.js';
 
 /** How many matches `--list` prints. */
 export const LIST_LIMIT = 20;

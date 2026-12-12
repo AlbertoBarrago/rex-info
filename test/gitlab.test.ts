@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import type { ExecResult, Runner } from '../src/exec.js';
-import { classifyGlabFailure, JOBS_PER_PAGE, parseMr, parseNdjson, pickOpenMr, readMr, summarizeJobs } from '../src/gitlab.js';
-import { describePrError, prLabel } from '../src/pr.js';
+import type { ExecResult, Runner } from '../src/core/exec.js';
+import { classifyGlabFailure, JOBS_PER_PAGE, parseMr, parseNdjson, pickOpenMr, readMr, summarizeJobs } from '../src/repo/gitlab.js';
+import { describePrError, prLabel } from '../src/repo/pr.js';
 import { ROOT } from './helpers.js';
 
 const fixture = (name: string): string => readFileSync(join(ROOT, 'test', 'fixtures', name), 'utf8');

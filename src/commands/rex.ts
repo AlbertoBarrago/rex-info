@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { execRunner, type Runner } from './exec.js';
-import { ensurePrivateDir, withLock } from './lock.js';
+import { execRunner, type Runner } from '../core/exec.js';
+import { ensurePrivateDir, withLock } from '../core/lock.js';
 
 /**
  * A Lua action runs for up to 30 s before Rex gives up on it; a few seconds

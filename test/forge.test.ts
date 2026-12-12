@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import type { ExecResult, Runner } from '../src/exec.js';
-import { readChangeRequest } from '../src/forge.js';
-import { remoteHost } from '../src/git.js';
-import { describePrError } from '../src/pr.js';
+import type { ExecResult, Runner } from '../src/core/exec.js';
+import { readChangeRequest } from '../src/repo/forge.js';
+import { remoteHost } from '../src/repo/git.js';
+import { describePrError } from '../src/repo/pr.js';
 import { ROOT } from './helpers.js';
 
 const fixture = (name: string): string => readFileSync(join(ROOT, 'test', 'fixtures', name), 'utf8');

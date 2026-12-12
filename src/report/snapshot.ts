@@ -1,9 +1,9 @@
-import { withActivity, type ActivityOptions } from './activity.js';
-import { execRunner, type Runner } from './exec.js';
-import { findRepo, readCommits, readStatus, readWorktrees } from './git.js';
-import { readChangeRequest } from './forge.js';
-import { readProcesses } from './procs.js';
-import { SCHEMA_VERSION, type PrError, type Processes, type ProcessesError, type ProjectInfo, type PullRequest, type Section } from './types.js';
+import { withActivity, type ActivityOptions } from '../agents/activity.js';
+import { execRunner, type Runner } from '../core/exec.js';
+import { findRepo, readCommits, readStatus, readWorktrees } from '../repo/git.js';
+import { readChangeRequest } from '../repo/forge.js';
+import { readProcesses } from '../agents/procs.js';
+import { SCHEMA_VERSION, type PrError, type Processes, type ProcessesError, type ProjectInfo, type PullRequest, type Section } from '../core/types.js';
 
 /** Runs one section's reader and turns a thrown error into that section's error state. */
 async function section<T>(read: () => Promise<T>): Promise<Section<T>> {

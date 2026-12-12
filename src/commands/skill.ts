@@ -9,8 +9,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-/** Resolves the same way from `src/` (dev) and `dist/` (installed). */
-export const SKILL_SOURCE = fileURLToPath(new URL('../skills/rex-info/SKILL.md', import.meta.url));
+/** Resolves the same way from `src/commands/` (dev) and `dist/commands/` (installed). */
+export const SKILL_SOURCE = fileURLToPath(new URL('../../skills/rex-info/SKILL.md', import.meta.url));
 
 /** Claude Code's skills dir: `$CLAUDE_CONFIG_DIR/skills`, else `~/.claude/skills`. */
 export function defaultSkillsDir(env: NodeJS.ProcessEnv = process.env): string {

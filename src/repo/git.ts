@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { execRunner, type ExecResult, type Runner } from './exec.js';
-import type { ChangedFile, ChangeKind, Commit, Commits, GitOperation, GitStatus, RepoPaths, Worktree } from './types.js';
+import { execRunner, type ExecResult, type Runner } from '../core/exec.js';
+import type { ChangedFile, ChangeKind, Commit, Commits, GitOperation, GitStatus, RepoPaths, Worktree } from '../core/types.js';
 
 /** Raised when the directory is not inside a git working tree. */
 export class NotARepoError extends Error {

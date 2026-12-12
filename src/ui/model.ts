@@ -1,6 +1,6 @@
-import type { GitInfo } from '../snapshot.js';
+import type { GitInfo } from '../report/snapshot.js';
 import { MAX_PULSE_ROWS, MIN_PULSE_ROWS } from './pulse.js';
-import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Subagent, Worktree } from '../types.js';
+import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Subagent, Worktree } from '../core/types.js';
 
 /**
  * The path the cursor is on. The cursor is anchored to the path, not the

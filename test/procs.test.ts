@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { execRunner, type ExecResult, type Runner } from '../src/exec.js';
-import { formatText } from '../src/format.js';
-import { attribute, isInside, lsofAnswered, parseCwds, parseEndpoint, parseListeners, parsePs, PROCS_TIMEOUT_MS, readProcesses, unescapeLsofName } from '../src/procs.js';
-import { gitSnapshot, processesSnapshot, snapshot } from '../src/snapshot.js';
-import type { ProjectInfo, RunningProcess, Worktree } from '../src/types.js';
+import { execRunner, type ExecResult, type Runner } from '../src/core/exec.js';
+import { formatText } from '../src/report/format.js';
+import { attribute, isInside, lsofAnswered, parseCwds, parseEndpoint, parseListeners, parsePs, PROCS_TIMEOUT_MS, readProcesses, unescapeLsofName } from '../src/agents/procs.js';
+import { gitSnapshot, processesSnapshot, snapshot } from '../src/report/snapshot.js';
+import type { ProjectInfo, RunningProcess, Worktree } from '../src/core/types.js';
 import { repo, ROOT, tempDir } from './helpers.js';
 
 const fixture = (name: string): string => readFileSync(join(ROOT, 'test', 'fixtures', name), 'utf8');

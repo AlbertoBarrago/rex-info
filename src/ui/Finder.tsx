@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink';
-import { safe } from '../format.js';
-import type { FuzzyMatch } from '../fuzzy.js';
+import { safe } from '../report/format.js';
+import type { FuzzyMatch } from '../open/fuzzy.js';
 import type { FinderState } from './finderModel.js';
 import { viewportStart } from './model.js';
 import { COLOR, ErrorLine, Heading, type Status, TONE } from './Panel.js';

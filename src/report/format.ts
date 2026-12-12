@@ -1,6 +1,6 @@
-import { describePrError, prLabel } from './pr.js';
-import { describeProcessesError } from './procs.js';
-import type { AgentActivity, AgentTool, ChangedFile, Endpoint, GitOperation, ProjectInfo, PullRequest, Step } from './types.js';
+import { describePrError, prLabel } from '../repo/pr.js';
+import { describeProcessesError } from '../agents/procs.js';
+import type { AgentActivity, AgentTool, ChangedFile, Endpoint, GitOperation, ProjectInfo, PullRequest, Step } from '../core/types.js';
 
 /** The mark of a step, in the text output, `rex-info steps` and the panel. */
 export const STEP_MARK: Record<Step['state'], string> = { done: '✓', active: '▸', pending: '·' };
