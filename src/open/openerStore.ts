@@ -2,10 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { isMissing } from './files.js';
-import { ensurePrivateDir } from './lock.js';
+import { isMissing } from '../core/files.js';
+import { ensurePrivateDir } from '../core/lock.js';
 import type { Opener } from './open.js';
-import { stateDir } from './steps.js';
+import { stateDir } from '../agents/steps.js';
 
 /** A saved opener is one command line: anything longer is not one rex-info wrote. */
 const MAX_SAVED = 4096;

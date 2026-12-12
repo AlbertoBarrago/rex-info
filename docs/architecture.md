@@ -25,27 +25,29 @@ agent: rex-info show/hide ──► rex do -b $REX_BLOCK rex_info_show / rex_inf
 
 ## Modules
 
+`src/cli.ts` is the entry point and stays at the top, so the published `dist/cli.js` bin does not move. The rest is grouped by concern: `core/` (types, the `Runner`, file and lock helpers, no internal dependencies), `repo/` (git and the forge readers), `agents/` (processes, activity, steps), `report/` (the snapshot and its text/JSON output), `open/` (openers and fuzzy matching), `commands/` (subcommands other than `status` and `ui`), `ui/` (the Ink panel). Files that resolve shipped assets through `import.meta.url` (`commands/doctor.ts`, `commands/skill.ts`) count their depth from `src/` and `dist/` alike.
+
 | File | Role | Pure |
 | --- | --- | --- |
-| `src/types.ts` | `ProjectInfo`, the `Section` union, `SCHEMA_VERSION` | yes |
-| `src/exec.ts` | `Runner`: `execFile` with an argument list and a timeout, injectable | I/O |
-| `src/git.ts` | Repository paths, status, numstat, base detection, commits, worktrees, project files; their parsers | parsers yes |
-| `src/forge.ts` | Picks GitHub or GitLab from origin's host (D16) | yes |
-| `src/pr.ts` | `gh pr view`, check summary, error classification, PR error text | parsers yes |
-| `src/gitlab.ts` | `glab mr list`/`mr view`, pipeline jobs, error classification | parsers yes |
-| `src/procs.ts` | Agents and listeners in the worktrees: `ps`, `lsof`, attribution, error classification | parsers yes |
-| `src/activity.ts` | An agent's activity: declared steps, Claude Code's session file, transcript tail and subagents | parsers yes |
-| `src/steps.ts` | The steps store, step transitions, agent ancestry | transitions yes |
-| `src/stepsCmd.ts` | `rex-info steps`: find the agent, apply the action, write, prune | I/O |
-| `src/snapshot.ts` | Runs the readers, turns each failure into its section's error | I/O |
-| `src/format.ts` | Text and JSON output, `safe()`, relative times | yes |
-| `src/open.ts` | Path validation, openers (rex-nvim link, detached app, terminal editor), their order | I/O |
-| `src/fuzzy.ts` | Fuzzy scoring and ranking of paths | yes |
-| `src/openCmd.ts` | `rex-info open`: match a query, pick the opener, open | I/O |
-| `src/cli.ts`, `src/doctor.ts` | Commands | I/O |
-| `src/rex.ts` | `rex do` of the Lua actions for `show` and `hide` | I/O |
-| `src/lock.ts` | `withLock`: a pid lock file that serializes `rex do` per pane | I/O |
-| `src/skill.ts` | The bundled agent skill: read and install | I/O |
+| `src/core/types.ts` | `ProjectInfo`, the `Section` union, `SCHEMA_VERSION` | yes |
+| `src/core/exec.ts` | `Runner`: `execFile` with an argument list and a timeout, injectable | I/O |
+| `src/repo/git.ts` | Repository paths, status, numstat, base detection, commits, worktrees, project files; their parsers | parsers yes |
+| `src/repo/forge.ts` | Picks GitHub or GitLab from origin's host (D16) | yes |
+| `src/repo/pr.ts` | `gh pr view`, check summary, error classification, PR error text | parsers yes |
+| `src/repo/gitlab.ts` | `glab mr list`/`mr view`, pipeline jobs, error classification | parsers yes |
+| `src/agents/procs.ts` | Agents and listeners in the worktrees: `ps`, `lsof`, attribution, error classification | parsers yes |
+| `src/agents/activity.ts` | An agent's activity: declared steps, Claude Code's session file, transcript tail and subagents | parsers yes |
+| `src/agents/steps.ts` | The steps store, step transitions, agent ancestry | transitions yes |
+| `src/commands/stepsCmd.ts` | `rex-info steps`: find the agent, apply the action, write, prune | I/O |
+| `src/report/snapshot.ts` | Runs the readers, turns each failure into its section's error | I/O |
+| `src/report/format.ts` | Text and JSON output, `safe()`, relative times | yes |
+| `src/open/open.ts` | Path validation, openers (rex-nvim link, detached app, terminal editor), their order | I/O |
+| `src/open/fuzzy.ts` | Fuzzy scoring and ranking of paths | yes |
+| `src/commands/openCmd.ts` | `rex-info open`: match a query, pick the opener, open | I/O |
+| `src/cli.ts`, `src/commands/doctor.ts` | Commands | I/O |
+| `src/commands/rex.ts` | `rex do` of the Lua actions for `show` and `hide` | I/O |
+| `src/core/lock.ts` | `withLock`: a pid lock file that serializes `rex do` per pane | I/O |
+| `src/commands/skill.ts` | The bundled agent skill: read and install | I/O |
 | `src/ui/model.ts` | Selection, viewport, height budget | yes |
 | `src/ui/Panel.tsx` | The whole panel from data alone (no state, no effects) | yes |
 | `src/ui/App.tsx` | State, timers, watchers, keys, opening | I/O |
@@ -146,7 +148,7 @@ The agent skill ships in the package (`skills/`) and `skill install` copies it t
 
 ### D13. Agents and servers in the worktrees
 
-The processes section lists this user's coding agents and TCP listeners whose working directory is inside one of the repository's worktrees (`src/procs.ts`, `processesSnapshot` in `snapshot.ts`).
+The processes section lists this user's coding agents and TCP listeners whose working directory is inside one of the repository's worktrees (`src/agents/procs.ts`, `processesSnapshot` in `snapshot.ts`).
 
 - **Why ps and lsof**: both ship with macOS and common Linux distributions, and together they answer the three questions with three calls at most, whatever the number of processes: `ps -axo pid=,ppid=,uid=,lstart=,comm=` (every process, its parent, owner, start time and executable), `lsof -nP -a -u <uid> -iTCP -sTCP:LISTEN -Fpn0` (this user's listening sockets) in parallel, then one `lsof -a -p <pids> -d cwd -Fpfn0` for every candidate's working directory (skipped when there is none). Reading `/proc` would be Linux only, and `libproc` would need a native module. All three run through the `Runner` with `LC_ALL=C` (so `lstart` is `Wed Dec  2 17:07:01 2026`), without `COLUMNS` (procps `ps` honors it even when piped and would truncate `comm` in a narrow terminal), and a 3 s timeout: the section is a side note and must never hold a refresh back.
 - **The `-a` pitfall**: lsof ORs its selectors unless `-a` is given, so `-u <uid> -iTCP` without it lists every user's TCP files and every file of this user. Both queries pass `-a`, and a test checks the argv.
@@ -159,7 +161,7 @@ The processes section lists this user's coding agents and TCP listeners whose wo
 
 ### D14. What the agents are doing
 
-The agents section shows, per agent, its task, the steps it works through and the tool it runs (`src/activity.ts`, attached to each agent by `processesSnapshot` as an optional `activity`).
+The agents section shows, per agent, its task, the steps it works through and the tool it runs (`src/agents/activity.ts`, attached to each agent by `processesSnapshot` as an optional `activity`).
 
 - **Two sources, two kinds of trust**: steps an agent declares with `rex-info steps` (any agent, a format rex-info owns), and Claude Code's own files (status, title, prompt, tool, todo list; a format Claude Code owns and may change). The first is the contract; the second is read defensively: every field checked, a line that does not parse skipped, an unexpected shape means no rows, never a broken panel. Declared steps win over the todo list, because they are what the agent chose to report. Codex and opencode keep state in SQLite databases with no stable schema to rely on: for them, only declared steps.
 - **Why the agent declares its steps**: no agent writes its "phase" anywhere. Inferring it from tool calls (edits mean implementing, `npm test` means testing) would guess, and guess wrong on the cases that matter. One command per transition is cheap for the agent and exact for the user; the skill and a line in the agent's instructions make it a habit.

@@ -4,13 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`rex-info`: a project info panel for the Rex terminal multiplexer, toggled with `ctrl+b i`. It shows the focused pane's repository: git status with per-file `+/-`, recent commits on the branch vs its base, the branch's PR with check status (via `gh`), or its GitLab MR and pipeline jobs (via `glab`), worktrees, and the coding agents and TCP listeners running in them (via `ps`/`lsof`). Consumers: the Ink panel (`rex-info ui`, `src/ui/`), the plain/JSON snapshot (`rex-info status [--json] [--no-pr]`), `rex-info open QUERY [--with CMD] [--list]` (`src/openCmd.ts`), `rex-info doctor`, the Rex Lua actions (`rex/rex-info.lua`: show, hide, toggle), `rex-info show|hide` (run those actions through `rex do`, one at a time per pane under a lock file, `src/rex.ts`, `src/lock.ts`), and the agent skill (`skills/rex-info/SKILL.md`, `rex-info skill install|show`, `src/skill.ts`). Ink and React are the only runtime dependencies and load only for `ui`. Same stack and conventions as rex-scry, rex-usage and rex-canvas.
+`rex-info`: a project info panel for the Rex terminal multiplexer, toggled with `ctrl+b i`. It shows the focused pane's repository: git status with per-file `+/-`, recent commits on the branch vs its base, the branch's PR with check status (via `gh`), or its GitLab MR and pipeline jobs (via `glab`), worktrees, and the coding agents and TCP listeners running in them (via `ps`/`lsof`). Consumers: the Ink panel (`rex-info ui`, `src/ui/`), the plain/JSON snapshot (`rex-info status [--json] [--no-pr]`), `rex-info open QUERY [--with CMD] [--list]` (`src/commands/openCmd.ts`), `rex-info doctor`, the Rex Lua actions (`rex/rex-info.lua`: show, hide, toggle), `rex-info show|hide` (run those actions through `rex do`, one at a time per pane under a lock file, `src/commands/rex.ts`, `src/core/lock.ts`), and the agent skill (`skills/rex-info/SKILL.md`, `rex-info skill install|show`, `src/commands/skill.ts`). Ink and React are the only runtime dependencies and load only for `ui`. Same stack and conventions as rex-scry, rex-usage and rex-canvas.
 
 ## Commands
 
 ```sh
 npm run dev -- status -C . --no-pr          # run from source (tsx src/cli.ts)
-npm run build                               # tsc to dist/ + chmod +x dist/cli.js
+npm run build                               # empty dist/, tsc to dist/, chmod +x dist/cli.js
 npm run typecheck
 npm test                                    # tsx --test test/*.test.ts (node:test)
 npx tsx --test test/git.test.ts             # single file
@@ -24,7 +24,7 @@ To check against real Rex without touching the user's sessions: create a separat
 
 ## Architecture
 
-Read `docs/architecture.md` (decisions and the Rex Lua API calls the toggle relies on). Key points that span files:
+Read `docs/architecture.md` (decisions and the Rex Lua API calls the toggle relies on). Source layout: `src/cli.ts` (entry, keeps `dist/cli.js` in place), then `src/core/`, `src/repo/`, `src/agents/`, `src/report/`, `src/open/`, `src/commands/`, `src/ui/`; a new file goes in the folder of its concern, never back at the top. Key points that span files:
 
 - Every section of `ProjectInfo` (`types.ts`) is `{ ok: true, data } | { ok: false, error }`; `snapshot.ts` is the single place that turns a reader's thrown error into a section error. The PR error is its own union (`gh-missing`, `gh-unauthenticated`, `glab-missing`, `glab-unauthenticated`, `no-pr`, `not-github`, `other`). Do not add catches elsewhere.
 - All git/gh calls go through the `Runner` in `exec.ts` (`execFile`, no shell, timeouts). A non-zero exit is data, not an exception. git runs with `GIT_OPTIONAL_LOCKS=0` (otherwise the panel's own `git status` rewrites `.git/index`, fires the watcher, and loops) and `LC_ALL=C` (messages matched in English).

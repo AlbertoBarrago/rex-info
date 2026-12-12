@@ -2,13 +2,13 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { doctor } from './doctor.js';
-import { formatJson, formatText, safe } from './format.js';
-import { anchorBlock, rexDo } from './rex.js';
-import { runOpen } from './openCmd.js';
-import { installSkill, readSkill } from './skill.js';
-import { snapshot } from './snapshot.js';
-import { runSteps } from './stepsCmd.js';
+import { doctor } from './commands/doctor.js';
+import { formatJson, formatText, safe } from './report/format.js';
+import { anchorBlock, rexDo } from './commands/rex.js';
+import { runOpen } from './commands/openCmd.js';
+import { installSkill, readSkill } from './commands/skill.js';
+import { snapshot } from './report/snapshot.js';
+import { runSteps } from './commands/stepsCmd.js';
 
 /** sysexits(3) usage error, as rex-nvim and rex-scry use it. */
 const EX_USAGE = 64;

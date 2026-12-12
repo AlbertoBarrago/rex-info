@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { execRunner, type ExecResult, type Runner } from '../src/exec.js';
-import { findBase, findRepo, gitEnv, parseNumstat, parseStatus, parseWorktrees, readCommits, readOperation, readStatus, readWorktrees } from '../src/git.js';
-import { gitSnapshot } from '../src/snapshot.js';
+import { execRunner, type ExecResult, type Runner } from '../src/core/exec.js';
+import { findBase, findRepo, gitEnv, parseNumstat, parseStatus, parseWorktrees, readCommits, readOperation, readStatus, readWorktrees } from '../src/repo/git.js';
+import { gitSnapshot } from '../src/report/snapshot.js';
 import { bare, commit, configure, git, repo, tempDir, write } from './helpers.js';
 
 const byPath = <T extends { path: string }>(list: T[]) => Object.fromEntries(list.map((f) => [f.path, f]));

@@ -1,6 +1,6 @@
-import { execRunner, type Runner } from './exec.js';
-import { withLock } from './lock.js';
-import { describeProcessesError, isAgent, readPs } from './procs.js';
+import { execRunner, type Runner } from '../core/exec.js';
+import { withLock } from '../core/lock.js';
+import { describeProcessesError, isAgent, readPs } from '../agents/procs.js';
 import {
   addSteps,
   ensureStepsDir,
@@ -15,8 +15,8 @@ import {
   stepsDir,
   stepsLockPath,
   writeStepsFile,
-} from './steps.js';
-import type { AgentName, Step } from './types.js';
+} from '../agents/steps.js';
+import type { AgentName, Step } from '../core/types.js';
 
 export type StepsAction = 'plan' | 'add' | 'next' | 'done' | 'clear' | 'show';
 
