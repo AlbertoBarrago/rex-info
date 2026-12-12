@@ -1,8 +1,8 @@
 import { Box, Text } from 'ink';
-import { ago, diffStat, fileLabel, KIND_MARK, oneLine, operationLabel, safe, toolLabel } from '../format.js';
-import { describePrError, prLabel } from '../pr.js';
-import type { GitInfo } from '../snapshot.js';
-import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../types.js';
+import { ago, diffStat, fileLabel, KIND_MARK, oneLine, operationLabel, safe, toolLabel } from '../report/format.js';
+import { describePrError, prLabel } from '../repo/pr.js';
+import type { GitInfo } from '../report/snapshot.js';
+import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../core/types.js';
 import {
   baseName,
   budget,

@@ -4,9 +4,9 @@ import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, writeFileSync 
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ensurePrivateDir, withLock } from '../src/lock.js';
-import { paneLockPath, rexDo } from '../src/rex.js';
-import type { Runner } from '../src/exec.js';
+import { ensurePrivateDir, withLock } from '../src/core/lock.js';
+import { paneLockPath, rexDo } from '../src/commands/rex.js';
+import type { Runner } from '../src/core/exec.js';
 import { tempDir } from './helpers.js';
 
 /** A pid that is certainly not running: a child that has already exited. */

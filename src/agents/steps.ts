@@ -2,11 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
-import { safe, STEP_MARK } from './format.js';
-import { isMissing, readSmallFile } from './files.js';
-import { ensurePrivateDir } from './lock.js';
+import { safe, STEP_MARK } from '../report/format.js';
+import { isMissing, readSmallFile } from '../core/files.js';
+import { ensurePrivateDir } from '../core/lock.js';
 import { isAgent, type PsRow } from './procs.js';
-import type { AgentName, ProcessIdentity, Step } from './types.js';
+import type { AgentName, ProcessIdentity, Step } from '../core/types.js';
 
 /**
  * Where agents' declared steps live: `$REX_INFO_STATE_DIR/steps`, else

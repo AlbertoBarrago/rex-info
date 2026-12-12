@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
-import type { RepoPaths } from '../types.js';
+import type { RepoPaths } from '../core/types.js';
 
 export const DEBOUNCE_MS = 300;
 

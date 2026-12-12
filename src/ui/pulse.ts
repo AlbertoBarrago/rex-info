@@ -1,4 +1,4 @@
-import type { Processes, ProcessesError, PulseEvent, Section } from '../types.js';
+import type { Processes, ProcessesError, PulseEvent, Section } from '../core/types.js';
 
 /**
  * The pulse chart: Claude Code agents' tool calls drawn as a heart monitor's

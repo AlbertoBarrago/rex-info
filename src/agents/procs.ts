@@ -1,8 +1,8 @@
 import { realpathSync } from 'node:fs';
 import { sep } from 'node:path';
-import { execRunner, type ExecResult, type Runner } from './exec.js';
-import { physical } from './git.js';
-import type { AgentName, Endpoint, ProcessIdentity, Processes, ProcessesError, RunningProcess, Section, Worktree } from './types.js';
+import { execRunner, type ExecResult, type Runner } from '../core/exec.js';
+import { physical } from '../repo/git.js';
+import type { AgentName, Endpoint, ProcessIdentity, Processes, ProcessesError, RunningProcess, Section, Worktree } from '../core/types.js';
 
 /** Executable basenames recognized as coding agents. */
 export const AGENT_NAMES: readonly AgentName[] = ['claude', 'codex', 'opencode'];

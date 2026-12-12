@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { renderToString } from 'ink';
 import { createElement } from 'react';
-import { findRepo } from '../src/git.js';
-import type { GitInfo } from '../src/snapshot.js';
-import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../src/types.js';
+import { findRepo } from '../src/repo/git.js';
+import type { GitInfo } from '../src/report/snapshot.js';
+import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../src/core/types.js';
 import {
   budget,
   endpointLabel,

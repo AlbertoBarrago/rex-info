@@ -1,5 +1,5 @@
-import { execRunner, type ExecOptions, type ExecResult, type Runner } from './exec.js';
-import type { CheckSummary, PrError, PullRequest, Section } from './types.js';
+import { execRunner, type ExecOptions, type ExecResult, type Runner } from '../core/exec.js';
+import type { CheckSummary, PrError, PullRequest, Section } from '../core/types.js';
 
 /** gh talks to the network: give it longer than git. */
 export const GH_TIMEOUT_MS = 20_000;

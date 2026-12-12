@@ -3,10 +3,10 @@ import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { execRunner } from '../src/exec.js';
-import { formatText } from '../src/format.js';
-import { snapshot } from '../src/snapshot.js';
-import { editorArgv, openWithRexNvim, rexNvimUrl, validateTarget } from '../src/open.js';
+import { execRunner } from '../src/core/exec.js';
+import { formatText } from '../src/report/format.js';
+import { snapshot } from '../src/report/snapshot.js';
+import { editorArgv, openWithRexNvim, rexNvimUrl, validateTarget } from '../src/open/open.js';
 import { commit, git, repo, ROOT, tempDir, write } from './helpers.js';
 
 const CLI = join(ROOT, 'src', 'cli.ts');
@@ -111,7 +111,7 @@ describe('opening files', () => {
     const editor = join(tempDir(), 'editor');
     writeFileSync(editor, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\n`);
     chmodSync(editor, 0o755);
-    const r = spawnSync(process.execPath, ['--import', TSX, '-e', `import('${join(ROOT, 'src', 'open.ts')}').then(m => m.openWithEditor(${JSON.stringify(editor)}, m.validateTarget(${JSON.stringify(name)}, ${JSON.stringify(dir)})))`], {
+    const r = spawnSync(process.execPath, ['--import', TSX, '-e', `import('${join(ROOT, 'src', 'open', 'open.ts')}').then(m => m.openWithEditor(${JSON.stringify(editor)}, m.validateTarget(${JSON.stringify(name)}, ${JSON.stringify(dir)})))`], {
       cwd: dir,
       encoding: 'utf8',
     });

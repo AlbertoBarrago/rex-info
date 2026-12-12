@@ -5,9 +5,9 @@ import { PassThrough, Writable } from 'node:stream';
 import { describe, it } from 'node:test';
 import { render } from 'ink';
 import { createElement } from 'react';
-import { execRunner, type ExecResult, type Runner } from '../src/exec.js';
-import type { GitInfo } from '../src/snapshot.js';
-import type { Processes, ProcessesError, Section } from '../src/types.js';
+import { execRunner, type ExecResult, type Runner } from '../src/core/exec.js';
+import type { GitInfo } from '../src/report/snapshot.js';
+import type { Processes, ProcessesError, Section } from '../src/core/types.js';
 import { App, type ProcessesReader } from '../src/ui/App.js';
 import { git, repo, ROOT, tempDir } from './helpers.js';
 

@@ -3,10 +3,10 @@ import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gitEnv, remoteHost } from './git.js';
-import { openerCandidates, openerFrom, rexNvimBin, which } from './open.js';
-import { readSavedOpener } from './openerStore.js';
-import { findLsof } from './procs.js';
+import { gitEnv, remoteHost } from '../repo/git.js';
+import { openerCandidates, openerFrom, rexNvimBin, which } from '../open/open.js';
+import { readSavedOpener } from '../open/openerStore.js';
+import { findLsof } from '../agents/procs.js';
 import { rexBin } from './rex.js';
 import { SKILL_SOURCE, skillTarget } from './skill.js';
 
@@ -41,7 +41,7 @@ function readText(path: string): string | { error: string } {
 }
 
 /** The Lua action shipped with this version, the copy `doctor` compares the installed one with. */
-const LUA_SOURCE = fileURLToPath(new URL('../rex/rex-info.lua', import.meta.url));
+const LUA_SOURCE = fileURLToPath(new URL('../../rex/rex-info.lua', import.meta.url));
 
 /** The actions `show`, `hide` and `ctrl+b i` run. */
 const REX_ACTIONS = ['rex_info_show', 'rex_info_hide', 'rex_info_toggle'];

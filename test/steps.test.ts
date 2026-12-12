@@ -3,8 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import type { ExecResult, Runner } from '../src/exec.js';
-import { parsePs } from '../src/procs.js';
+import type { ExecResult, Runner } from '../src/core/exec.js';
+import { parsePs } from '../src/agents/procs.js';
 import {
   addSteps,
   findAgentAncestor,
@@ -18,8 +18,8 @@ import {
   readStepsFile,
   stepsDir,
   writeStepsFile,
-} from '../src/steps.js';
-import { runSteps } from '../src/stepsCmd.js';
+} from '../src/agents/steps.js';
+import { runSteps } from '../src/commands/stepsCmd.js';
 import { ROOT, tempDir } from './helpers.js';
 
 const T = 1_000_000;

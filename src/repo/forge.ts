@@ -1,8 +1,8 @@
-import { execRunner, type Runner } from './exec.js';
+import { execRunner, type Runner } from '../core/exec.js';
 import { readOriginHost } from './git.js';
 import { readMr } from './gitlab.js';
 import { readPr } from './pr.js';
-import type { PrError, PullRequest, Section } from './types.js';
+import type { PrError, PullRequest, Section } from '../core/types.js';
 
 type Answer = Section<PullRequest, PrError>;
 type Reader = (root: string, branch: string, runner: Runner) => Promise<Answer>;

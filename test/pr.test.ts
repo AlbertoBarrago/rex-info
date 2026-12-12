@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import type { ExecResult, Runner } from '../src/exec.js';
-import { describePrError, parsePr, pickHeadPr, PR_FIELDS, readPr, summarizeChecks } from '../src/pr.js';
+import type { ExecResult, Runner } from '../src/core/exec.js';
+import { describePrError, parsePr, pickHeadPr, PR_FIELDS, readPr, summarizeChecks } from '../src/repo/pr.js';
 import { ROOT } from './helpers.js';
 
 const fixture = (name: string): string => readFileSync(join(ROOT, 'test', 'fixtures', name), 'utf8');

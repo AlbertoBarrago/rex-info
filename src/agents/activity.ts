@@ -1,10 +1,10 @@
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { isMissing, readSmallFile, readTailInfo } from './files.js';
+import { isMissing, readSmallFile, readTailInfo } from '../core/files.js';
 import { parseLstart } from './procs.js';
 import { readStepsFile, stepsDir } from './steps.js';
-import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, RunningProcess, Step, Subagent } from './types.js';
+import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, RunningProcess, Step, Subagent } from '../core/types.js';
 
 /**
  * How much of a Claude Code transcript is read, from its end. Transcripts

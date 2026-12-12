@@ -1,6 +1,6 @@
-import { execRunner, type ExecResult, type Runner } from './exec.js';
+import { execRunner, type ExecResult, type Runner } from '../core/exec.js';
 import { describePrError, GH_TIMEOUT_MS } from './pr.js';
-import type { CheckSummary, PrError, PullRequest, Section } from './types.js';
+import type { CheckSummary, PrError, PullRequest, Section } from '../core/types.js';
 
 /** glab talks to the network like gh: the same timeout. */
 export const GLAB_TIMEOUT_MS = GH_TIMEOUT_MS;

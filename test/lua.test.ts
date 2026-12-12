@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { which } from '../src/open.js';
+import { which } from '../src/open/open.js';
 import { ROOT } from './helpers.js';
 
 /**
