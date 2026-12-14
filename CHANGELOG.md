@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-14
+
+Subagents counted where the panel counts agents.
+
 ### Fixed
 
 - Subagents at work are counted where the panel counts agents: `↳N` before the agent's title, in the AGENTS heading (`AGENTS 1 ↳3`, every agent of the section, also the ones folded into `+N more`), on the worktree row (`◆1↳3`) and in its summary (`1 agent · 1 server · 3 subagents`). The count is taken before the list of 8 is capped, and `status --json` carries it as `activity.subagentsRunning` (additive, schema 1 still holds). They run inside their session's process, so the panel said "1 agent" however many ran, and a short panel had no room for their rows at all.
