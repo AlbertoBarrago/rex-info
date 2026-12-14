@@ -147,19 +147,41 @@ export function orderWorktrees(all: readonly Worktree[]): Worktree[] {
 export interface ProcessCounts {
   agents: number;
   servers: number;
+  /** Subagents at work inside those agents; absent counts as none. */
+  subagents?: number;
+}
+
+/**
+ * Subagents of `p` at work. They run inside the agent's own process, so
+ * `ps` sees one agent however many it has started: this is the count that
+ * tells them apart.
+ */
+export function runningSubagents(p: RunningProcess): number {
+  // The listed ones only when the reader gave no count (an older snapshot): the list is capped.
+  return p.activity?.subagentsRunning ?? p.activity?.subagents?.filter((s) => s.running).length ?? 0;
 }
 
 export function countProcesses(list: readonly RunningProcess[]): ProcessCounts {
   let agents = 0;
-  for (const p of list) if (p.kind === 'agent') agents++;
-  return { agents, servers: list.length - agents };
+  let subagents = 0;
+  for (const p of list) {
+    if (p.kind !== 'agent') continue;
+    agents++;
+    subagents += runningSubagents(p);
+  }
+  return { agents, servers: list.length - agents, subagents };
 }
 
-/** `2 agents · 1 server`, zero parts left out; empty when nothing runs. */
-export function processSummary({ agents, servers }: ProcessCounts): string {
+/**
+ * `2 agents · 1 server · 3 subagents`, zero parts left out; empty when
+ * nothing runs. Subagents last: the heading truncates at its end, and they
+ * are the part a narrow panel can lose (the agent rows count them too).
+ */
+export function processSummary({ agents, servers, subagents = 0 }: ProcessCounts): string {
   const parts: string[] = [];
   if (agents > 0) parts.push(`${agents} ${agents === 1 ? 'agent' : 'agents'}`);
   if (servers > 0) parts.push(`${servers} ${servers === 1 ? 'server' : 'servers'}`);
+  if (subagents > 0) parts.push(`${subagents} ${subagents === 1 ? 'subagent' : 'subagents'}`);
   return parts.join(' · ');
 }
 

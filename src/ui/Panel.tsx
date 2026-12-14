@@ -15,6 +15,8 @@ import {
   orderWorktrees,
   processDemand,
   processSummary,
+  runningSubagents,
+  activeAgents,
   agentsDemand,
   layoutAgents,
   resolveSelection,
@@ -79,6 +81,8 @@ export interface PanelProps {
 /** Marks for agents and servers, in the per-worktree counts and the detail rows. */
 export const PROCESS_MARK = { agent: '◆', server: '■' } as const;
 const PROCESS_COLOR = { agent: COLOR.accent2, server: COLOR.info } as const;
+/** Subagents at work: their own rows, and their count beside an agent's. */
+export const SUBAGENT_MARK = '↳';
 
 export function Heading({ title, extra }: { title: string; extra?: string }) {
   return (
@@ -407,6 +411,7 @@ function Worktrees({
                 <Box flexShrink={0}>
                   <Text>
                     {counts.agents > 0 ? <Text color={PROCESS_COLOR.agent}> {PROCESS_MARK.agent}{counts.agents}</Text> : null}
+                    {counts.subagents ? <Text color={COLOR.accent2}>{SUBAGENT_MARK}{counts.subagents}</Text> : null}
                     {counts.servers > 0 ? <Text color={PROCESS_COLOR.server}> {PROCESS_MARK.server}{counts.servers}</Text> : null}
                   </Text>
                 </Box>
@@ -466,6 +471,9 @@ function AgentRowView({ row, now, current }: { row: AgentRow; now: number; curre
       // Both sit in fixed-width boxes: capped, so a long worktree name or an odd status never crowds out the title.
       const where = p.worktree !== current ? clip(baseName(p.worktree), 16) : '';
       const status = a?.status ? clip(oneLine(a.status), 10) : '';
+      // On the agent's own row, since the subagent rows below may not fit. It leads the title,
+      // the part that shrinks, so it never pushes the fixed status and age out of a narrow pane.
+      const subs = runningSubagents(p);
       return (
         <Box>
           <Box flexShrink={0}>
@@ -475,7 +483,10 @@ function AgentRowView({ row, now, current }: { row: AgentRow; now: number; curre
             </Text>
           </Box>
           <Box flexGrow={1} flexShrink={1} minWidth={1}>
-            <Text wrap="truncate">{safe(oneLine(a?.title ?? a?.prompt ?? ''))}</Text>
+            <Text wrap="truncate">
+              {subs > 0 ? <Text color={COLOR.accent2}>{`${SUBAGENT_MARK}${subs} `}</Text> : null}
+              {safe(oneLine(a?.title ?? a?.prompt ?? ''))}
+            </Text>
           </Box>
           <Box flexShrink={0}>
             <Text>
@@ -506,7 +517,7 @@ function AgentRowView({ row, now, current }: { row: AgentRow; now: number; curre
       const text = sub.running && sub.tool ? `${label} · ${toolLabel(sub.tool)}` : label;
       return (
         <AgentLine
-          mark={sub.running ? '↳' : '✓'}
+          mark={sub.running ? SUBAGENT_MARK : '✓'}
           markColor={sub.running ? COLOR.accent2 : COLOR.ok}
           text={text}
           dim={!sub.running}
@@ -515,7 +526,7 @@ function AgentRowView({ row, now, current }: { row: AgentRow; now: number; curre
       );
     }
     case 'subagentsMore':
-      return <AgentLine mark="↳" text={`+${row.count} ${row.count === 1 ? 'subagent' : 'subagents'}`} dim />;
+      return <AgentLine mark={SUBAGENT_MARK} text={`+${row.count} ${row.count === 1 ? 'subagent' : 'subagents'}`} dim />;
     case 'error':
       return <AgentLine mark="!" markColor={COLOR.warn} text={row.text} dim />;
     case 'more':
@@ -529,10 +540,12 @@ function Agents({ info, processes, rows, now }: { info: GitInfo; processes: Sect
   const layout = layoutAgents(processes.data.list, rows);
   if (layout.length === 0) return null;
   const current = info.worktrees.ok ? info.worktrees.data.find((w) => w.current)?.path : undefined;
-  const count = layout.filter((r) => r.kind === 'agent').length;
+  // Every agent of the section, drawn or folded into `+N more`: the totals must not change with the pane's height.
+  const agents = activeAgents(processes.data.list);
+  const subs = agents.reduce((n, p) => n + runningSubagents(p), 0);
   return (
     <Box marginTop={1} flexDirection="column">
-      <Heading title="AGENTS" extra={String(count)} />
+      <Heading title="AGENTS" extra={subs > 0 ? `${agents.length} ${SUBAGENT_MARK}${subs}` : String(agents.length)} />
       {layout.map((row, i) => (
         <AgentRowView key={i} row={row} now={now} current={current} />
       ))}

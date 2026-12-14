@@ -12,7 +12,7 @@ import { parseLstart } from '../src/agents/procs.js';
 import { planSteps, writeStepsFile, nextStep } from '../src/agents/steps.js';
 import type { GitInfo } from '../src/report/snapshot.js';
 import type { AgentActivity, RunningProcess, Step, Subagent } from '../src/core/types.js';
-import { agentRowDemand, agentsDemand, budget, FIXED_ROWS, fitSteps, fitSubagents, layoutAgents, MIN_AGENT_ROWS } from '../src/ui/model.js';
+import { agentRowDemand, agentsDemand, budget, countProcesses, FIXED_ROWS, fitSteps, fitSubagents, layoutAgents, MIN_AGENT_ROWS, processSummary } from '../src/ui/model.js';
 import { Panel, type PanelProps } from '../src/ui/Panel.js';
 import { tempDir } from './helpers.js';
 
@@ -440,6 +440,13 @@ describe('subagents', () => {
     assert.match(error ?? '', /^bad: /);
   });
 
+  it('counts the ones at work before capping the list', async () => {
+    const many = Array.from({ length: MAX_SUBAGENTS + 2 }, (_, i) => ({ id: `m${i}`, lines: [toolUse(`t${i}`, 'Grep', { pattern: 'p' }, undefined, side)], age: 1000 + i }));
+    const { list, running } = await readSubagents(sessionWithSubagents(many), NOW);
+    assert.equal(list.length, MAX_SUBAGENTS);
+    assert.equal(running, MAX_SUBAGENTS + 2);
+  });
+
   it('reads only the most recently written files', async () => {
     const fresh = Array.from({ length: MAX_SUBAGENT_READS }, (_, i) => ({ id: `f${i}`, lines: [toolUse(`t${i}`, 'Grep', { pattern: 'p' }, undefined, side)], age: 1000 + i }));
     // Older than every fresh one, so past the cap: its broken meta is never read.
@@ -490,6 +497,50 @@ describe('subagents layout', () => {
     const idle = agent(1, { status: 'idle', title: 'A' });
     const bg = agent(2, { status: 'idle', title: 'B', subagents: [sub('a')] });
     assert.equal(layoutAgents([idle, bg], 3)[0]?.kind === 'agent' && (layoutAgents([idle, bg], 3)[0] as { proc: RunningProcess }).proc.pid, 2);
+  });
+
+  it('counts the ones at work on the agent row and in the heading, even with no room for their rows', () => {
+    const plan = nextStep(planSteps(['one', 'two'], NOW), NOW);
+    const p = agent(1, { status: 'busy', title: 'Main', tool: { name: 'Agent', at: NOW, running: true }, steps: { source: 'rex-info', items: plan, updatedAt: NOW }, subagents: [sub('a'), sub('b'), sub('c'), sub('d', false)] });
+    const lines = render({ height: 20, processes: { ok: true, data: { partial: false, list: [p] } } });
+    const at = lines.findIndex((l) => /AGENTS/.test(l));
+    assert.match(lines[at]!, /AGENTS 1 ↳3/);
+    assert.match(lines[at + 1]!, /claude ↳3 Main\s+busy \d+h$/);
+    // The row budget left no subagent rows: the counts are all that shows them.
+    assert.ok(!lines.slice(at + 2).some((l) => /task [abc]/.test(l)), lines.join('\n'));
+    assert.match(lines.find((l) => /^\s*● app\b/.test(l)) ?? '', /◆1↳3$/);
+  });
+
+  it('adds the subagents at work to the process summary', () => {
+    const p = agent(1, { status: 'busy', subagents: [sub('a'), sub('b'), sub('c', false)] });
+    assert.deepEqual(countProcesses([p]), { agents: 1, servers: 0, subagents: 2 });
+    assert.equal(processSummary(countProcesses([p])), '1 agent · 2 subagents');
+    // Subagents last: a narrow heading truncates them before the server count.
+    assert.equal(processSummary({ agents: 1, servers: 1, subagents: 1 }), '1 agent · 1 server · 1 subagent');
+  });
+
+  it("counts the reader's total, not only the listed ones", () => {
+    const p = agent(1, { status: 'busy', subagents: [sub('a'), sub('b')], subagentsRunning: 12 });
+    assert.equal(countProcesses([p]).subagents, 12);
+    const lines = render({ processes: { ok: true, data: { partial: false, list: [p] } } });
+    assert.match(lines.find((l) => /AGENTS/.test(l)) ?? '', /AGENTS 1 ↳12/);
+  });
+
+  it('keeps the AGENTS totals when agents fold into +N more', () => {
+    const list = [1, 2, 3, 4].map((pid) => agent(pid, { status: 'busy', title: `T${pid}`, subagents: [sub('a'), sub('b')] }));
+    const tall = render({ height: 40, processes: { ok: true, data: { partial: false, list } } });
+    const short = render({ height: 20, processes: { ok: true, data: { partial: false, list } } });
+    // The short pane draws fewer agents than run, and says so.
+    assert.ok(short.some((l) => /^\s+\+\d+ more$/.test(l)), short.join('\n'));
+    for (const lines of [tall, short]) assert.match(lines.find((l) => /AGENTS/.test(l)) ?? '', /AGENTS 4 ↳8$/);
+  });
+
+  it('keeps status and age on a narrow agent row, the count taking title room', () => {
+    const p = agent(1, { status: 'busy', title: 'A long session title', subagents: [sub('a'), sub('b'), sub('c')] }, '/work/app-wt/fix', NOW - 60_000);
+    const lines = render({ width: 38, processes: { ok: true, data: { partial: false, list: [p] } } });
+    const row = lines.find((l) => /◆ claude/.test(l)) ?? '';
+    assert.match(row, /↳3 .*busy 1m$/);
+    assert.ok(row.length <= 38, row);
   });
 
   it('draws them under the agent, and in the text output', () => {
