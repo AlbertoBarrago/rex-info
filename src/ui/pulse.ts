@@ -1,4 +1,4 @@
-import type { Processes, ProcessesError, PulseEvent, Section } from '../core/types.js';
+import type { Processes, ProcessesError, PulseEvent, RunningProcess, Section } from '../core/types.js';
 
 /**
  * The pulse chart: Claude Code agents' tool calls drawn as a heart monitor's
@@ -10,6 +10,18 @@ import type { Processes, ProcessesError, PulseEvent, Section } from '../core/typ
 export const MAX_PULSE_ROWS = 6;
 /** Bar rows at least: below this the section is not drawn. */
 export const MIN_PULSE_ROWS = 2;
+
+/** Trace rows of one agent's own chart, when each agent gets one. */
+export const AGENT_TRACE_ROWS = 2;
+/** One agent's block: its label row, then its trace. */
+export const AGENT_PULSE_ROWS = 1 + AGENT_TRACE_ROWS;
+/** Agents drawn with their own trace at most; the others fold into `+N more`. */
+export const MAX_PULSE_AGENTS = 4;
+
+/** The agent's identity in the history's keys: a pid alone can be reused by a later process. */
+export function agentKey(p: Pick<RunningProcess, 'pid' | 'startedAt'>): string {
+  return `${p.pid}-${p.startedAt}`;
+}
 
 /**
  * What the panel keeps between process reads. Each read sees only a
@@ -43,13 +55,87 @@ export function mergePulse(prev: PulseHistory | undefined, procs: Section<Proces
   const events: Record<string, PulseEvent> = {};
   if (continuous) for (const [k, e] of Object.entries(prev.events)) if (e.at >= since) events[k] = e;
   for (const p of agents) {
-    for (const e of p.activity!.pulse!.events) if (e.at >= since) events[`${p.pid}-${p.startedAt}:${e.id}`] = e;
+    for (const e of p.activity!.pulse!.events) if (e.at >= since) events[`${agentKey(p)}:${e.id}`] = e;
   }
   return { since, seenAt: now, events };
 }
 
+/** One agent's share of the history, for its own trace. */
+export interface AgentTrace {
+  proc: RunningProcess;
+  history: PulseHistory;
+}
+
+/**
+ * Each agent's own calls, in the order of `agents` (the agents section's,
+ * so the two read alike). Agents that carry no pulse are left out; the calls
+ * of agents no longer running stay only in the whole history. A subagent's
+ * calls are its session's, as they are keyed.
+ */
+export function splitPulse(history: PulseHistory, agents: readonly RunningProcess[]): AgentTrace[] {
+  return agents
+    .filter((p) => p.kind === 'agent' && p.activity?.pulse)
+    .map((proc) => {
+      const prefix = `${agentKey(proc)}:`;
+      const events = Object.fromEntries(Object.entries(history.events).filter(([k]) => k.startsWith(prefix)));
+      return { proc, history: { since: history.since, seenAt: history.seenAt, events } };
+    });
+}
+
+/** Rows the pulse section asks for, its heading and gap not included: one chart for a single agent, a block for each of several. */
+export function pulseRowDemand(agents: number): number {
+  if (agents <= 1) return MAX_PULSE_ROWS;
+  const shown = Math.min(agents, MAX_PULSE_AGENTS);
+  return shown * AGENT_PULSE_ROWS + (agents > shown ? 1 : 0);
+}
+
+/** How the section draws its rows: one chart of every call, or a block per agent and a `+N more` line. */
+export type PulseLayout = { kind: 'one'; rows: number } | { kind: 'each'; shown: number; more: number };
+
+/**
+ * The layout for `agents` in `rows`: a block per agent when at least two
+ * blocks fit (with the `+N more` line when not all of them do), else one
+ * chart of every call, so a short pane still has a heartbeat.
+ */
+export function layoutPulse(agents: number, rows: number): PulseLayout {
+  if (agents >= 2) {
+    let shown = Math.min(agents, MAX_PULSE_AGENTS, Math.floor(rows / AGENT_PULSE_ROWS));
+    if (shown < agents) shown = Math.min(shown, Math.floor((rows - 1) / AGENT_PULSE_ROWS));
+    if (shown >= 2) return { kind: 'each', shown, more: agents - shown };
+  }
+  return { kind: 'one', rows: Math.min(rows, MAX_PULSE_ROWS) };
+}
+
 /** Time per dot column of the trace: a monitor shows a short span, so single beats stay apart. */
 export const DOT_MS = 1000;
+
+/** What a beat means, in the axis under the traces. */
+export const PULSE_LEGEND = '1 beat = 1 tool call';
+
+/** How long a trace `cols` characters wide covers (two dot columns each), as `1m48s`. */
+export function spanLabel(cols: number): string {
+  const s = Math.round((Math.max(0, cols) * 2 * DOT_MS) / 1000);
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m === 0 ? `${r}s` : r === 0 ? `${m}m` : `${m}m${r}s`;
+}
+
+/**
+ * The axis under the traces, exactly `cols` characters: how far back the
+ * left edge is, what a beat means (dropped first when it does not fit), and
+ * `now` on the right, where the trace moves in from. Undefined when not even
+ * the two ends fit.
+ */
+export function pulseAxis(cols: number): string | undefined {
+  const left = `├ ${spanLabel(cols)} ago `;
+  const right = ' now ┤';
+  const legend = ` ${PULSE_LEGEND} `;
+  const fill = cols - left.length - right.length;
+  if (fill < 1) return undefined;
+  if (fill < legend.length + 4) return left + '╌'.repeat(fill) + right;
+  const before = Math.floor((fill - legend.length) / 2);
+  return left + '╌'.repeat(before) + legend + '╌'.repeat(fill - legend.length - before) + right;
+}
 
 /**
  * The ECG trace of the last `dots` seconds: the height of the line in each

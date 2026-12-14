@@ -9,7 +9,25 @@ import type { GitInfo } from '../src/report/snapshot.js';
 import type { AgentActivity, Processes, ProcessesError, RunningProcess, Section } from '../src/core/types.js';
 import { budget, FIXED_ROWS } from '../src/ui/model.js';
 import { Panel } from '../src/ui/Panel.js';
-import { bpm, brailleRows, DOT_MS, ecgTrace, lastCall, MAX_PULSE_ROWS, mergePulse, traceColor, type PulseHistory } from '../src/ui/pulse.js';
+import {
+  AGENT_PULSE_ROWS,
+  bpm,
+  brailleRows,
+  DOT_MS,
+  ecgTrace,
+  lastCall,
+  layoutPulse,
+  MAX_PULSE_AGENTS,
+  MAX_PULSE_ROWS,
+  mergePulse,
+  pulseAxis,
+  pulseRowDemand,
+  PULSE_LEGEND,
+  spanLabel,
+  splitPulse,
+  traceColor,
+  type PulseHistory,
+} from '../src/ui/pulse.js';
 import { tempDir } from './helpers.js';
 
 /** On a bucket boundary plus 5 s, so column edges are easy to reason about. */
@@ -242,5 +260,129 @@ describe('pulse: layout', () => {
     // Braille only, the trace drawn.
     assert.match(chart, /[\u2801-\u28ff]/);
     assert.doesNotMatch(chart, /[█─]/);
+  });
+});
+
+describe('pulse: per agent', () => {
+  /** One clean file, no commits, one worktree: rows to spare for the pulse section. */
+  const layoutInfo = (): GitInfo =>
+    ({
+      repo: { ok: true, data: { root: '/work/app', gitDir: '/work/app/.git', commonDir: '/work/app/.git' } },
+      status: { ok: true, data: { branch: 'main', detached: false, head: 'abc1234', upstream: null, files: [], stashes: 0 } },
+      commits: { ok: true, data: { mode: 'recent', base: null, commits: [] } },
+      worktrees: { ok: true, data: [{ path: '/work/app', branch: 'main', head: 'abc1234', current: true, locked: false, prunable: false, bare: false, detached: false }] },
+    }) as unknown as GitInfo;
+  const busy = (title: string): AgentActivity => ({ status: 'busy', title, pulse: { since: NOW - PULSE_WINDOW_MS, events: [] } }) as unknown as AgentActivity;
+  const a1 = agent(301, busy('build the parser'));
+  const a2 = { ...agent(302, busy('write the docs')), worktree: '/work/app-wt/docs' };
+  const quiet = agent(303);
+  const ev = (p: RunningProcess, id: string, at: number, subagent = false) => [`${p.pid}-${p.startedAt}:${id}`, { id, at, ...(subagent ? { subagent } : {}) }] as const;
+  const history: PulseHistory = {
+    since: NOW - PULSE_WINDOW_MS,
+    seenAt: NOW,
+    events: Object.fromEntries([ev(a1, 'x', NOW - 1000), ev(a1, 's1', NOW - 2000, true), ev(a2, 'y', NOW - 3000), ['999-1:gone', { id: 'gone', at: NOW - 4000 }]]),
+  };
+
+  it("splits the history by agent, in the given order, a subagent's calls with its session", () => {
+    const split = splitPulse(history, [a2, quiet, a1]);
+    assert.deepEqual(split.map((s) => s.proc.pid), [302, 301]);
+    assert.deepEqual(Object.values(split[1]!.history.events).map((e) => e.id).sort(), ['s1', 'x']);
+    assert.equal(bpm(split[0]!.history, NOW), 1);
+    // Same window as the whole history, so every trace lines up.
+    assert.equal(split[0]!.history.since, history.since);
+  });
+
+  it('asks for one chart for one agent and a block each for several, capped', () => {
+    assert.equal(pulseRowDemand(1), MAX_PULSE_ROWS);
+    assert.equal(pulseRowDemand(2), 2 * AGENT_PULSE_ROWS);
+    assert.equal(pulseRowDemand(MAX_PULSE_AGENTS + 3), MAX_PULSE_AGENTS * AGENT_PULSE_ROWS + 1);
+    assert.equal(budget(80, layoutInfo(), undefined, undefined, 0, true, 3).pulse, 3 * AGENT_PULSE_ROWS);
+    assert.equal(budget(80, layoutInfo(), undefined, undefined, 0, true, 1).pulse, MAX_PULSE_ROWS);
+  });
+
+  it('draws blocks while two fit, with +N more for the rest, else one chart', () => {
+    assert.deepEqual(layoutPulse(1, 6), { kind: 'one', rows: 6 });
+    assert.deepEqual(layoutPulse(3, 9), { kind: 'each', shown: 3, more: 0 });
+    assert.deepEqual(layoutPulse(3, 8), { kind: 'each', shown: 2, more: 1 });
+    assert.deepEqual(layoutPulse(3, 6), { kind: 'one', rows: 6 });
+    assert.deepEqual(layoutPulse(2, 4), { kind: 'one', rows: 4 });
+  });
+
+  it('draws a heart, a name and a trace per agent within the width', () => {
+    const width = 50;
+    const out = renderToString(
+      createElement(Panel, { info: layoutInfo(), pr: undefined, selected: undefined, width, height: 60, refreshing: false, prLoading: false, status: undefined, now: NOW, processes: procs([a1, a2]), pulse: history }),
+      { columns: width },
+    ).replace(/\x1b\[[0-9;]*m/g, '');
+    const lines = out.split('\n');
+    assert.ok(lines.every((l) => [...l].length <= width), out);
+    const at = lines.findIndex((l) => l.includes('PULSE'));
+    // The heading counts every call, those of agents gone included.
+    assert.match(lines[at]!, /♥ PULSE 4 bpm/);
+    assert.match(lines[at + 1]!, /^ ♥ claude build the parser\s+2 bpm$/);
+    assert.match(lines[at + 2]!, /[\u2801-\u28ff]/);
+    assert.match(lines[at + 1 + AGENT_PULSE_ROWS]!, /^ ♥ claude docs write the docs\s+1 bpm$/);
+  });
+
+  it('keeps one chart, with no agent rows, for a single agent', () => {
+    const out = renderToString(
+      createElement(Panel, { info: layoutInfo(), pr: undefined, selected: undefined, width: 50, height: 60, refreshing: false, prLoading: false, status: undefined, now: NOW, processes: procs([a1]), pulse: history }),
+      { columns: 50 },
+    ).replace(/\x1b\[[0-9;]*m/g, '');
+    const lines = out.split('\n');
+    const at = lines.findIndex((l) => l.includes('PULSE'));
+    assert.doesNotMatch(lines.slice(at + 1).join('\n'), /♥ claude/);
+    assert.match(lines[at + 1]!, /[\u2801-\u28ff]/);
+  });
+});
+
+describe('pulse: axis', () => {
+  const layoutInfo = (): GitInfo =>
+    ({
+      repo: { ok: true, data: { root: '/work/app', gitDir: '/work/app/.git', commonDir: '/work/app/.git' } },
+      status: { ok: true, data: { branch: 'main', detached: false, head: 'abc1234', upstream: null, files: [], stashes: 0 } },
+      commits: { ok: true, data: { mode: 'recent', base: null, commits: [] } },
+      worktrees: { ok: true, data: [{ path: '/work/app', branch: 'main', head: 'abc1234', current: true, locked: false, prunable: false, bare: false, detached: false }] },
+    }) as unknown as GitInfo;
+
+  it('says how far back the trace reaches: two seconds per character', () => {
+    assert.equal(spanLabel(54), '1m48s');
+    assert.equal(spanLabel(60), '2m');
+    assert.equal(spanLabel(20), '40s');
+  });
+
+  it('fills the width exactly, dropping the legend before the ends', () => {
+    for (const cols of [80, 54, 38, 25, 20]) {
+      const axis = pulseAxis(cols)!;
+      assert.equal([...axis].length, cols, axis);
+      assert.match(axis, /^├ \S+ ago .* now ┤$/);
+    }
+    assert.ok(pulseAxis(54)!.includes(PULSE_LEGEND));
+    assert.equal(pulseAxis(38)!.includes(PULSE_LEGEND), false);
+    assert.equal(pulseAxis(14), undefined);
+  });
+
+  it('takes a row only after the traces, and before the banner', () => {
+    const roomy = budget(80, layoutInfo(), undefined, undefined, 0, true);
+    assert.equal(roomy.pulse, MAX_PULSE_ROWS);
+    assert.equal(roomy.pulseAxis, true);
+    // Exactly the chart's rows to spare: the traces keep them all, the axis gives way.
+    const exact = Array.from({ length: 40 }, (_, h) => budget(FIXED_ROWS + h, layoutInfo(), undefined, undefined, 0, true)).find((b) => b.pulse === MAX_PULSE_ROWS)!;
+    assert.equal(exact.pulseAxis, false);
+    assert.equal(exact.banner, false);
+    assert.equal(budget(80, layoutInfo(), undefined, undefined, 0, false).pulseAxis, false);
+  });
+
+  it('draws the axis as the last row of the section, within the width', () => {
+    const h: PulseHistory = { since: NOW - PULSE_WINDOW_MS, seenAt: NOW, events: { a: { id: 'a', at: NOW - 1000 } } };
+    const width = 56;
+    const out = renderToString(
+      createElement(Panel, { info: layoutInfo(), pr: undefined, selected: undefined, width, height: 60, refreshing: false, prLoading: false, status: undefined, now: NOW, processes: procs([]), pulse: h }),
+      { columns: width },
+    ).replace(/\x1b\[[0-9;]*m/g, '');
+    const lines = out.split('\n');
+    assert.ok(lines.every((l) => [...l].length <= width), out);
+    const at = lines.findIndex((l) => l.includes('PULSE'));
+    assert.equal(lines[at + MAX_PULSE_ROWS + 1], ` ${pulseAxis(width - 2)}`);
   });
 });

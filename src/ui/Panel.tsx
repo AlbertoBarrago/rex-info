@@ -24,7 +24,7 @@ import {
   viewportStart,
 } from './model.js';
 import { BANNER_GAP, BANNER_WIDTH, FACE, FACE_COMPACT, WORD_INFO, WORD_REX } from './brand.js';
-import { bpm, brailleRows, ecgTrace, lastCall, traceColor, type PulseHistory } from './pulse.js';
+import { AGENT_TRACE_ROWS, bpm, brailleRows, ecgTrace, lastCall, layoutPulse, pulseAxis, splitPulse, traceColor, type AgentTrace, type PulseHistory } from './pulse.js';
 
 /** The rex-scry / rex-usage palette, so the Rex panels look like one family. */
 export const COLOR = {
@@ -604,25 +604,81 @@ function Agents({ info, processes, rows, now }: { info: GitInfo; processes: Sect
  * The agents' tool calls as a heart monitor's trace, newest on the right:
  * one beat per call, one dot column per second, coloured by height and
  * faded on the older side, blank where nothing is known. The heart beats
- * while there were calls in the last minute. `columns` is the room inside
- * the panel's padding.
+ * while there were calls in the last minute; the axis under the traces
+ * says how far back they reach and what a beat is. One chart for a single agent
+ * (or when blocks do not fit); with several, a block per agent, each with
+ * its own heart and rate, in the agents section's order. `columns` is the
+ * room inside the panel's padding.
  */
-function Pulse({ history, rows, columns, now }: { history: PulseHistory; rows: number; columns: number; now: number }) {
+function Pulse({ history, agents, rows, axis, columns, now, current }: { history: PulseHistory; agents: AgentTrace[]; rows: number; axis: boolean; columns: number; now: number; current: string | undefined }) {
   const cols = Math.max(1, columns);
-  const lines = brailleRows(ecgTrace(history, now, cols * 2, rows * 4), rows);
+  const axisLine = axis ? pulseAxis(cols) : undefined;
   const rate = bpm(history, now);
   const last = lastCall(history, now);
-  const beat = rate > 0 && Math.floor(now / 1000) % 2 === 0;
+  const layout = layoutPulse(agents.length, rows);
   return (
     <Box marginTop={1} flexDirection="column">
       <Text wrap="truncate">
-        <Text color={beat ? COLOR.bad : COLOR.frame}>♥</Text>{' '}
+        <Heart beating={rate > 0} now={now} />{' '}
         <Text bold color={COLOR.accent}>
           PULSE
         </Text>{' '}
         <Text color={COLOR.name}>{rate} bpm</Text>
         {last !== undefined ? <Text dimColor> · last {ago(now - last)}</Text> : null}
       </Text>
+      {layout.kind === 'one' ? (
+        <Trace history={history} rows={layout.rows} cols={cols} now={now} />
+      ) : (
+        <>
+          {agents.slice(0, layout.shown).map((a) => (
+            <AgentTraceView key={a.proc.pid} pulse={a} cols={cols} now={now} current={current} />
+          ))}
+          {layout.more > 0 ? <Text dimColor>{`  +${layout.more} more`}</Text> : null}
+        </>
+      )}
+      {axisLine ? <Text color={COLOR.frame}>{axisLine}</Text> : null}
+    </Box>
+  );
+}
+
+/** Red on every other second while there were calls in the last minute, else the frame colour. */
+function Heart({ beating, now }: { beating: boolean; now: number }) {
+  return <Text color={beating && Math.floor(now / 1000) % 2 === 0 ? COLOR.bad : COLOR.frame}>♥</Text>;
+}
+
+/** One agent's block: its own heart, name and title (like its row in the agents section), its rate, then its trace. */
+function AgentTraceView({ pulse, cols, now, current }: { pulse: AgentTrace; cols: number; now: number; current: string | undefined }) {
+  const p = pulse.proc;
+  const rate = bpm(pulse.history, now);
+  const where = p.worktree !== current ? clip(baseName(p.worktree), 16) : '';
+  return (
+    <Box flexDirection="column">
+      <Box>
+        <Box flexShrink={0}>
+          <Text>
+            <Heart beating={rate > 0} now={now} /> {safe(p.agent ?? p.command)}
+            {where ? <Text dimColor> {safe(where)}</Text> : null}{' '}
+          </Text>
+        </Box>
+        <Box flexGrow={1} flexShrink={1} minWidth={1}>
+          <Text wrap="truncate" dimColor>
+            {safe(oneLine(p.activity?.title ?? p.activity?.prompt ?? ''))}
+          </Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text color={COLOR.name}> {rate} bpm</Text>
+        </Box>
+      </Box>
+      <Trace history={pulse.history} rows={AGENT_TRACE_ROWS} cols={cols} now={now} />
+    </Box>
+  );
+}
+
+/** The trace itself: `rows` braille rows across `cols` characters. */
+function Trace({ history, rows, cols, now }: { history: PulseHistory; rows: number; cols: number; now: number }) {
+  const lines = brailleRows(ecgTrace(history, now, cols * 2, rows * 4), rows);
+  return (
+    <>
       {lines.map((line, r) => (
         <Text key={r} wrap="truncate">
           {runs(line, (col) => traceColor(r, rows, col, cols)).map((run, i) => (
@@ -632,7 +688,7 @@ function Pulse({ history, rows, columns, now }: { history: PulseHistory; rows: n
           ))}
         </Text>
       ))}
-    </Box>
+    </>
   );
 }
 
@@ -691,7 +747,10 @@ function KeyBar({ status, columns }: { status: Status | undefined; columns: numb
  * own error instead of disappearing.
  */
 export function Panel({ info, pr, selected, width, height, refreshing, prLoading, status, now, processes, showProcesses = false, pulse }: PanelProps) {
-  const b = budget(height, info, pr, processDemand(processes, showProcesses), agentsDemand(processes), pulse !== undefined);
+  // Split in the agents section's order, so a block sits where its agent's row does.
+  const agentPulses = pulse && processes?.ok ? splitPulse(pulse, activeAgents(processes.data.list)) : [];
+  const b = budget(height, info, pr, processDemand(processes, showProcesses), agentsDemand(processes), pulse !== undefined, agentPulses.length);
+  const current = info?.worktrees.ok ? info.worktrees.data.find((w) => w.current)?.path : undefined;
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={height}>
       {/* paddingX takes one column on each side. */}
@@ -716,7 +775,7 @@ export function Panel({ info, pr, selected, width, height, refreshing, prLoading
             <Worktrees info={info} limit={b.worktrees} processes={processes} showProcesses={showProcesses} processRows={b.processes} noteRows={b.processNotes} now={now} />
           </Box>
           <Agents info={info} processes={processes} rows={b.agents} now={now} />
-          {pulse && b.pulse > 0 ? <Pulse history={pulse} rows={b.pulse} columns={Math.max(0, width - 2)} now={now} /> : null}
+          {pulse && b.pulse > 0 ? <Pulse history={pulse} agents={agentPulses} rows={b.pulse} axis={b.pulseAxis} columns={Math.max(0, width - 2)} now={now} current={current} /> : null}
         </Box>
       ) : (
         <Box flexGrow={1} />

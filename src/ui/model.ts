@@ -1,5 +1,5 @@
 import type { GitInfo } from '../report/snapshot.js';
-import { MAX_PULSE_ROWS, MIN_PULSE_ROWS } from './pulse.js';
+import { MIN_PULSE_ROWS, pulseRowDemand } from './pulse.js';
 import { BANNER_ROWS } from './brand.js';
 import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Subagent, Worktree } from '../core/types.js';
 
@@ -45,8 +45,10 @@ export interface Budget {
   processNotes: number;
   /** Rows of the agents section, its heading and gap not included. 0 hides the section. */
   agents: number;
-  /** Bar rows of the pulse chart, its heading and gap not included. 0 hides it. */
+  /** Rows of the pulse section (one chart, or a block per agent), its heading and gap not included. 0 hides it. */
   pulse: number;
+  /** The time axis under the pulse traces: after the traces, before the banner. */
+  pulseAxis: boolean;
   /** The mascot banner above the header: only on rows no section wants, so it never costs a list a row. */
   banner: boolean;
 }
@@ -94,6 +96,8 @@ export function budget(
   procs: { rows: number; notes: number } = { rows: 0, notes: 0 },
   agentDemand = 0,
   pulseDemand = false,
+  /** Agents with a pulse: two or more ask for a block each. */
+  pulseAgents = 1,
 ): Budget {
   const files = info?.status.ok ? info.status.data.files.length : 0;
   const commits = info?.commits.ok ? info.commits.data.commits.length : 0;
@@ -126,12 +130,14 @@ export function budget(
   else if (agentDemand > 0 && left > AGENT_CHROME_ROWS) agents = Math.min(agentDemand, left - AGENT_CHROME_ROWS);
   // The pulse chart is last in line: only rows nothing else wants, and only with room for a readable chart.
   const unused = left - (agents - reserved) - (reserved === 0 && agents > 0 ? AGENT_CHROME_ROWS : 0) - PULSE_CHROME_ROWS;
-  const pulse = pulseDemand && unused >= MIN_PULSE_ROWS ? Math.min(unused, MAX_PULSE_ROWS) : 0;
+  const pulse = pulseDemand && unused >= MIN_PULSE_ROWS ? Math.min(unused, pulseRowDemand(pulseAgents)) : 0;
   // The banner comes after everything, the pulse chart included: identity never pushes data off screen.
   // Not before the first snapshot: an empty panel has room for it, and the header would jump once a long list lands.
   const leftover = unused + PULSE_CHROME_ROWS - (pulse > 0 ? pulse + PULSE_CHROME_ROWS : 0);
-  const banner = info !== undefined && leftover >= BANNER_ROWS;
-  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents, pulse, banner };
+  // The axis only explains the traces: it gives way before any of them.
+  const pulseAxis = pulse > 0 && leftover >= 1;
+  const banner = info !== undefined && leftover - (pulseAxis ? 1 : 0) >= BANNER_ROWS;
+  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents, pulse, pulseAxis, banner };
 }
 
 /** `12:03:44` in local time. */
