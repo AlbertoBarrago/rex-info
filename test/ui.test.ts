@@ -22,6 +22,7 @@ import {
   resolveSelection,
   viewportStart,
 } from '../src/ui/model.js';
+import { BANNER_ROWS, BANNER_WIDTH, FACE, FACE_COMPACT, WORD_INFO, WORD_REX, wordmark } from '../src/ui/brand.js';
 import { Panel, type PanelProps } from '../src/ui/Panel.js';
 import { osc7 } from '../src/ui/run.js';
 import { watchRepo } from '../src/ui/watch.js';
@@ -180,6 +181,54 @@ describe('panel rendering', () => {
     const out = renderToString(createElement(Panel, { info: evil, pr: PR, selected: undefined, width: 40, height: 30, refreshing: false, prLoading: false, status: undefined, now: NOW }));
     assert.equal(out.includes('\x1b]'), false);
     assert.match(out.replace(/\x1b\[[0-9;]*m/g, ''), /xy/);
+  });
+});
+
+describe('panel banner', () => {
+  const many = () => info({ status: { ok: true, data: { root: '/w', branch: 'b', unborn: false, files: Array.from({ length: 50 }, (_, i) => ({ ...files[0]!, path: `f${i}` })) } } });
+
+  it('draws the wordmark with rows of one width, and refuses letters it has no glyph for', () => {
+    for (const word of [WORD_REX, WORD_INFO, FACE]) assert.equal(new Set(word.map((r) => [...r].length)).size, 1);
+    assert.equal(BANNER_ROWS, 3);
+    assert.throws(() => wordmark('rexy'), /no glyph for "y"/);
+  });
+
+  it('shows the mascot and the wordmark with the clock beside them, the labeled repository under them', () => {
+    const out = render({ height: 60, width: 60 });
+    const lines = out.split('\n');
+    const top = lines.findIndex((l) => l.includes(FACE[0]));
+    assert.ok(top >= 0, out);
+    assert.ok(lines[top]!.includes(WORD_REX[0]) && lines[top]!.includes(WORD_INFO[0]));
+    assert.match(lines[top]!, /\d\d:\d\d:\d\d$/);
+    // The repository's name stays, right under the banner, labeled and without the compact face.
+    assert.match(lines[top + BANNER_ROWS]!, /^ repo app\s*$/);
+    assert.equal(out.includes(FACE_COMPACT), false);
+  });
+
+  it('falls back to the one-glyph face in a pane too narrow or too short for it', () => {
+    // The art fits, but not the clock beside it.
+    const narrow = render({ height: 60, width: BANNER_WIDTH + 2 + 10 });
+    assert.equal(narrow.includes(FACE[0]), false);
+    assert.match(narrow, new RegExp(`${FACE_COMPACT} repo app\\s+\\d\\d:\\d\\d:\\d\\d`));
+    for (const line of narrow.split('\n')) assert.ok([...line].length <= BANNER_WIDTH + 12, `too wide: ${line}`);
+    const short = render({ height: 30, width: 60, info: many() });
+    assert.equal(short.includes(FACE[0]), false);
+    assert.match(short, new RegExp(`${FACE_COMPACT} repo app`));
+    // Before the first snapshot there is no name to label: the panel's own name stands in.
+    assert.match(render({ height: 60, info: undefined, pr: undefined }), new RegExp(`${FACE_COMPACT} rex-info`));
+  });
+
+  it('budgets the banner only from rows no section wants', () => {
+    assert.equal(budget(60, info(), PR).banner, true);
+    // A long file list takes every spare row, so there is none left for the banner.
+    assert.equal(budget(60, many(), PR).banner, false);
+    // Not while the first snapshot loads: the header would jump once the lists arrive.
+    assert.equal(budget(60, undefined, undefined).banner, false);
+    // The pulse chart comes before the banner.
+    const tight = budget(FIXED_ROWS + 14, info(), PR, undefined, 0, true);
+    assert.ok(tight.pulse > 0);
+    assert.equal(tight.banner, false);
+    assert.equal(budget(FIXED_ROWS + 14, info(), PR, undefined, 0, false).banner, true);
   });
 });
 

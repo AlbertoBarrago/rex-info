@@ -229,6 +229,10 @@ The stash count is `git stash list --no-show-signature --format=%H` in parallel 
 
 GitLab conflicts (D16 reads the MR): `detailed_merge_status` `conflict` is a conflict; otherwise `has_conflicts` counts only once GitLab has finished checking (not while `unchecked`, `checking`, `preparing`, `approvals_syncing`, nor when the deprecated `merge_status`, absent from glab's JSON, says a recheck runs) and not with `commits_status`, where it is also set for a missing or empty source branch. The panel puts these words after the checks, so a narrow pane truncates them before a failed check.
 
+### D18. The mascot banner
+
+The panel's identity is a terminal-faced mascot and a `rex info` wordmark in rounded box-drawing glyphs (`ui/brand.ts`, pure strings), three rows with the clock beside them, above the repository's name. The name is labeled `repo` so it does not read as the panel's title. The banner is the last thing `budget()` places, after the pulse chart: it shows only on rows no section wants, so it never costs a list a row, and it needs 46 columns inside the padding (35 for the art, one space, 10 for `refreshing`). It waits for the first snapshot: an empty panel would show it and then drop it once a long list lands. Otherwise the mascot shrinks to one glyph (`◕▽◕`) before the name, with the clock on that row as before. The glyphs avoid interlocking hooked strokes: a figlet-style `x` drawn that way read as a swastika.
+
 ## Exit codes
 
 | Code | Meaning |

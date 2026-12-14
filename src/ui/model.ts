@@ -1,5 +1,6 @@
 import type { GitInfo } from '../report/snapshot.js';
 import { MAX_PULSE_ROWS, MIN_PULSE_ROWS } from './pulse.js';
+import { BANNER_ROWS } from './brand.js';
 import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Subagent, Worktree } from '../core/types.js';
 
 /**
@@ -46,6 +47,8 @@ export interface Budget {
   agents: number;
   /** Bar rows of the pulse chart, its heading and gap not included. 0 hides it. */
   pulse: number;
+  /** The mascot banner above the header: only on rows no section wants, so it never costs a list a row. */
+  banner: boolean;
 }
 
 /** Rows outside the lists: header (2) and its margin, four section headings, three gaps, the key bar. */
@@ -124,7 +127,11 @@ export function budget(
   // The pulse chart is last in line: only rows nothing else wants, and only with room for a readable chart.
   const unused = left - (agents - reserved) - (reserved === 0 && agents > 0 ? AGENT_CHROME_ROWS : 0) - PULSE_CHROME_ROWS;
   const pulse = pulseDemand && unused >= MIN_PULSE_ROWS ? Math.min(unused, MAX_PULSE_ROWS) : 0;
-  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents, pulse };
+  // The banner comes after everything, the pulse chart included: identity never pushes data off screen.
+  // Not before the first snapshot: an empty panel has room for it, and the header would jump once a long list lands.
+  const leftover = unused + PULSE_CHROME_ROWS - (pulse > 0 ? pulse + PULSE_CHROME_ROWS : 0);
+  const banner = info !== undefined && leftover >= BANNER_ROWS;
+  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents, pulse, banner };
 }
 
 /** `12:03:44` in local time. */

@@ -11,7 +11,10 @@
 A panel for [Rex](https://www.superlogical.com/rex) that you show and hide with a key. It sits beside the focused pane and shows that pane's repository: the git status with per-file line counts, the branch's commits since its base, its pull request (GitHub) or merge request (GitLab) with check results, the repository's worktrees, the coding agents and dev servers running in them, and what each agent is doing: its task, the steps it is working through and the tool it is running. It follows the repository live, and `enter` on a changed file opens it in Neovim.
 
 ```text
- rex-info                      12:25:00
+ ╭─────╮  ╭─╴ ╭─╮ ╲ ╱  ╷ ╭─╮ ╭─╴ ╭─╮      12:25:00
+ │ ◕ ◕ │  │   ├─╯  ╳   │ │ │ ├─  │ │
+ ╰──▽──╯  ╵   ╰─╴ ╱ ╲  ╵ ╵ ╵ ╵   ╰─╯
+ repo rex-info
  feat/v1-panel ≡1 origin/feat/v1-panel ↑2
 
  CHANGES 3

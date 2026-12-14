@@ -23,6 +23,7 @@ import {
   type AgentRow,
   viewportStart,
 } from './model.js';
+import { BANNER_GAP, BANNER_WIDTH, FACE, FACE_COMPACT, WORD_INFO, WORD_REX } from './brand.js';
 import { bpm, brailleRows, ecgTrace, lastCall, traceColor, type PulseHistory } from './pulse.js';
 
 /** The rex-scry / rex-usage palette, so the Rex panels look like one family. */
@@ -103,21 +104,67 @@ export function ErrorLine({ text }: { text: string }) {
   );
 }
 
-function Header({ info, refreshing, prLoading }: Pick<PanelProps, 'info' | 'refreshing' | 'prLoading'>) {
+/** What the header's right corner says: a refresh in flight, else the time of the last snapshot. */
+const BUSY_LABEL = 'refreshing';
+/** Columns the banner row needs: the art, a space, and room for the longest corner label. */
+const BANNER_ROW_WIDTH = BANNER_WIDTH + 1 + BUSY_LABEL.length;
+
+/** The mascot and the wordmark, three rows. */
+function Banner() {
+  const gap = ' '.repeat(BANNER_GAP);
+  return (
+    <Box flexDirection="column" flexShrink={0}>
+      {FACE.map((face, row) => (
+        <Text key={row} wrap="truncate">
+          <Text color={COLOR.accent2}>{face}</Text>
+          {gap}
+          <Text color={COLOR.accent}>{WORD_REX[row]}</Text>
+          {gap}
+          <Text color={COLOR.accent2}>{WORD_INFO[row]}</Text>
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
+function Header({ info, refreshing, prLoading, banner }: Pick<PanelProps, 'info' | 'refreshing' | 'prLoading'> & { banner: boolean }) {
   const name = info?.repo.ok ? baseName(info.repo.data.root) : baseName(info?.dir ?? '');
   const st = info?.status.ok ? info.status.data : undefined;
   const branch = st ? (st.branch ?? `detached ${st.head?.slice(0, 7) ?? ''}`) : undefined;
   const busy = refreshing || prLoading || !info;
+  const corner = (
+    <Box flexShrink={0} marginLeft={1}>
+      <Text dimColor>{busy ? BUSY_LABEL : info ? clock(info.takenAt) : ''}</Text>
+    </Box>
+  );
+  // The repository's name, labeled so it does not read as the panel's title.
+  const repo = (
+    <Text wrap="truncate">
+      {banner ? null : <Text color={COLOR.accent2}>{FACE_COMPACT} </Text>}
+      {/* No name before the first snapshot: the panel's own name stands in, unlabeled. */}
+      {name ? <Text dimColor>repo </Text> : null}
+      <Text bold color={name ? COLOR.name : COLOR.accent}>
+        {safe(name || 'rex-info')}
+      </Text>
+    </Text>
+  );
   return (
     <Box flexDirection="column" marginBottom={1}>
-      <Box justifyContent="space-between">
-        <Text bold color={COLOR.name} wrap="truncate">
-          {safe(name || 'rex-info')}
-        </Text>
-        <Box flexShrink={0} marginLeft={1}>
-          <Text dimColor>{busy ? 'refreshing' : info ? clock(info.takenAt) : ''}</Text>
+      {/* With the banner the clock moves beside the art; without it the mascot shrinks to one glyph before the name. */}
+      {banner ? (
+        <>
+          <Box justifyContent="space-between">
+            <Banner />
+            {corner}
+          </Box>
+          {repo}
+        </>
+      ) : (
+        <Box justifyContent="space-between">
+          {repo}
+          {corner}
         </Box>
-      </Box>
+      )}
       <Text wrap="truncate">
         {branch !== undefined ? (
           <>
@@ -647,7 +694,8 @@ export function Panel({ info, pr, selected, width, height, refreshing, prLoading
   const b = budget(height, info, pr, processDemand(processes, showProcesses), agentsDemand(processes), pulse !== undefined);
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={height}>
-      <Header info={info} refreshing={refreshing} prLoading={prLoading} />
+      {/* paddingX takes one column on each side. */}
+      <Header info={info} refreshing={refreshing} prLoading={prLoading} banner={b.banner && width - 2 >= BANNER_ROW_WIDTH} />
       {info && !info.repo.ok ? (
         <Box flexDirection="column" flexGrow={1}>
           <ErrorLine text={info.repo.error} />

@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- A mascot and a `rex info` wordmark at the top of the panel, with the clock beside them, drawn only on rows no section wants and in panels at least 48 columns wide. A shorter or narrower panel shows the mascot as one glyph (`◕▽◕`) before the repository's name. The name is now labeled `repo`, so it no longer reads as the panel's title.
+
 ## [0.6.1] - 2026-12-14
 
 Subagents counted where the panel counts agents.
