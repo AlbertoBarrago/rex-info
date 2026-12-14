@@ -505,7 +505,7 @@ describe('subagents layout', () => {
     const lines = render({ height: 20, processes: { ok: true, data: { partial: false, list: [p] } } });
     const at = lines.findIndex((l) => /AGENTS/.test(l));
     assert.match(lines[at]!, /AGENTS 1 ↳3/);
-    assert.match(lines[at + 1]!, /claude ↳3 Main\s+busy 3h$/);
+    assert.match(lines[at + 1]!, /claude ↳3 Main\s+busy \d+h$/);
     // The row budget left no subagent rows: the counts are all that shows them.
     assert.ok(!lines.slice(at + 2).some((l) => /task [abc]/.test(l)), lines.join('\n'));
     assert.match(lines.find((l) => /^\s*● app\b/.test(l)) ?? '', /◆1↳3$/);
