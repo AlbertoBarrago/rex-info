@@ -49,7 +49,9 @@ An agent in `processes.data.list` may carry `activity`: its `status`
 (`busy`/`idle`), session `title`, last `prompt`, current `tool`, and `steps`
 (declared with `rex-info steps`, or Claude Code's own todo list), and for
 Claude Code its `subagents` (`description`, `running`, `tool`). Mention it
-only when the user asks what the agents are doing.
+only when the user asks what the agents are doing; then answer agent by
+agent (worktree, session title, active step, running subagents), not as a
+total.
 
 ## Report your work steps
 
@@ -75,6 +77,20 @@ rex-info steps done      # all done
   task or a quick answer.
 - A failing `rex-info steps` call never blocks the work: mention it once and
   go on.
+
+### Several agents
+
+- Steps belong to one agent process. Subagents you start with your Agent or
+  Task tool run inside that same process, so a `rex-info steps` call from a
+  subagent replaces your plan. Only the agent that talks to the user
+  declares steps; tell subagents in their brief not to run `rex-info steps`.
+- The panel already lists your subagents under you, from your session, with
+  the `description` you gave them: keep it short and telling, a few words in
+  the user's language.
+- Agents in other panes or worktrees are separate processes: each has its own
+  steps and its own pulse trace, labeled with its session title. Declare only
+  your own; never pass `--pid` to write another agent's steps unless the user
+  asks.
 
 ## Rules
 
