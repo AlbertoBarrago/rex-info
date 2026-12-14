@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- The agent skill explains how several agents report their work: only the agent that talks to the user declares steps (its subagents share its process and would replace its plan), subagents show up on their own under their `description`, and agents in other panes keep their own steps. Asked what the agents are doing, it answers agent by agent.
+
 ## [0.7.0] - 2026-12-14
 
 A face for the panel, and a heartbeat for every agent.
