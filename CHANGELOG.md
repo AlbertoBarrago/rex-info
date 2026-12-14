@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
+A face for the panel, and a heartbeat for every agent.
+
 ### Added
 
 - A heartbeat per agent: with two or more Claude Code agents, the PULSE section draws a block for each (its own beating heart, name, title, bpm and trace) in the agents section's order, up to 4 and then `+N more`. The heading keeps the totals, and a pane too short for two blocks keeps the single chart.
