@@ -248,6 +248,12 @@ export interface AgentActivity {
    */
   subagents?: Subagent[];
   /**
+   * How many of the session's subagents are at work, counted before
+   * `subagents` is capped (at most as many as the reader opens per refresh).
+   * Absent when none is. Additive: schema version 1 still holds.
+   */
+  subagentsRunning?: number;
+  /**
    * The tool calls of the last minutes, for the panel's pulse chart. Claude
    * Code only. Additive: schema version 1 still holds.
    */

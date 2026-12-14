@@ -330,7 +330,7 @@ async function readSubagent(file: string, mtime: number, now: number): Promise<{
  * write, at most `MAX_SUBAGENTS`. A file that cannot be read is skipped and
  * named in `error`, the others still listed.
  */
-export async function readSubagents(transcript: string, now: number): Promise<{ list: Subagent[]; events: PulseEvent[]; error?: string }> {
+export async function readSubagents(transcript: string, now: number): Promise<{ list: Subagent[]; running?: number; events: PulseEvent[]; error?: string }> {
   const root = join(transcript.replace(/\.jsonl$/, ''), 'subagents');
   const files = await agentFiles(root);
   let runs: string[] = [];
@@ -364,7 +364,9 @@ export async function readSubagents(transcript: string, now: number): Promise<{ 
     }
   }
   list.sort((a, b) => Number(b.running) - Number(a.running) || b.updatedAt - a.updatedAt);
-  return { list: list.slice(0, MAX_SUBAGENTS), events, ...(errors.length ? { error: errors.join('; ') } : {}) };
+  // Counted before the cap: the panel's `↳N` must not stop at the rows it has room for.
+  const running = list.filter((s) => s.running).length;
+  return { list: list.slice(0, MAX_SUBAGENTS), ...(running > 0 ? { running } : {}), events, ...(errors.length ? { error: errors.join('; ') } : {}) };
 }
 
 /** The session file of the first of `ids` that has one and whose start time matches, or undefined. */
@@ -428,6 +430,7 @@ export async function readClaudeActivity(dir: string, ids: readonly ProcessIdent
     ...out,
     pulse,
     ...(subs.list.length > 0 ? { subagents: subs.list } : {}),
+    ...(subs.running ? { subagentsRunning: subs.running } : {}),
     ...(subs.error ? { error: `subagents: ${subs.error}` } : {}),
     ...(t.title ? { title: t.title } : {}),
     ...(t.prompt ? { prompt: t.prompt } : {}),
