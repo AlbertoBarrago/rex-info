@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
+A heart for every subagent.
+
 ### Changed
 
 - A heartbeat per subagent: while a Claude Code session has subagents at work, the PULSE section draws a block for the session (its own calls only) and one for each of them (`♥ ↳ description`, bpm and trace) under it. Still at most 4 blocks and then `+N more`, agents before subagents. Once a subagent ends its block goes away and its calls count in no block, only in the heading's totals. With a single block left to draw, or a pane too short for two, the section shows one chart of every call, ended subagents' included.
