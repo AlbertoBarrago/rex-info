@@ -2,6 +2,8 @@ import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { isMissing, readSmallFile, readTailInfo } from '../core/files.js';
+import type { Runner } from '../core/exec.js';
+import { codexHome, readCodexActivity } from './codex.js';
 import { parseLstart } from './procs.js';
 import { readStepsFile, stepsDir } from './steps.js';
 import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, RunningProcess, Step, Subagent } from '../core/types.js';
@@ -21,6 +23,10 @@ export interface ActivityOptions {
   stepsDir?: string;
   /** The clock subagents' ages are measured against. */
   now?: () => number;
+  /** Codex's home: `$CODEX_HOME`, else `~/.codex`. */
+  codexHome?: string;
+  /** Runs lsof and ps to find the rollout a Codex agent holds open. */
+  runner?: Runner;
 }
 
 export function claudeDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -477,6 +483,25 @@ export async function readActivity(proc: RunningProcess, opts: ActivityOptions =
       }
     } catch (e) {
       errors.push(`claude session: ${message(e)}`);
+    }
+  } else if (proc.agent === 'codex') {
+    try {
+      const now = (opts.now ?? Date.now)();
+      const codex = await readCodexActivity(opts.codexHome ?? codexHome(), ids, {
+        ...(opts.runner ? { runner: opts.runner } : {}),
+        now,
+        since: now - PULSE_WINDOW_MS,
+        tailBytes: TRANSCRIPT_TAIL_BYTES,
+      });
+      if (codex) {
+        const { plan, error, ...rest } = codex;
+        if (error) errors.push(`codex session: ${error}`);
+        activity = { ...activity, ...rest };
+        // Declared steps win, as over Claude Code's todo list.
+        if (!activity.steps && plan) activity.steps = plan;
+      }
+    } catch (e) {
+      errors.push(`codex session: ${message(e)}`);
     }
   }
   if (errors.length) activity.error = errors.join('; ');

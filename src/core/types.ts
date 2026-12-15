@@ -207,7 +207,7 @@ export interface Step {
 
 /**
  * An agent's work plan. `rex-info`: declared by the agent itself with
- * `rex-info steps`. `todo`: Claude Code's own todo list, read from its
+ * `rex-info steps`. `todo`: a native todo list or plan, read from the agent's
  * transcript, used only when the agent declared nothing.
  */
 export interface AgentSteps {
@@ -231,8 +231,7 @@ export interface AgentTool {
 
 /**
  * What an agent is doing. Best effort: every field is optional, because
- * each comes from a different file and only Claude Code writes the session
- * ones (`status`, `title`, `prompt`, `tool`).
+ * each comes from a different file and session formats vary by agent.
  */
 export interface AgentActivity {
   /** `busy` while it works, `idle` while it waits for the user (Claude Code's own words). */
