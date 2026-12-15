@@ -41,6 +41,7 @@ local home = os.getenv("HOME") or ""
 local EXTRA_PATH = {
   home .. "/.local/bin",
   home .. "/.npm-global/bin",
+  home .. "/n/bin",
   home .. "/.n/bin",
   home .. "/.volta/bin",
   home .. "/.local/share/mise/shims",
