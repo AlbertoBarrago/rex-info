@@ -19,7 +19,7 @@ export function osc7(dir: string, host = hostname()): string {
  */
 export async function runPanel(opts: { dir: string }): Promise<number> {
   process.stdout.write(osc7(opts.dir));
-  const app = render(<App dir={opts.dir} />, { alternateScreen: true });
+  const app = render(<App dir={opts.dir} block={process.env.REX_BLOCK} />, { alternateScreen: true });
   await app.waitUntilExit();
   return 0;
 }

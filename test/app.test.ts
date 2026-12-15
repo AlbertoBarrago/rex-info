@@ -8,6 +8,7 @@ import { createElement } from 'react';
 import { execRunner, type ExecResult, type Runner } from '../src/core/exec.js';
 import type { GitInfo } from '../src/report/snapshot.js';
 import type { Processes, ProcessesError, Section } from '../src/core/types.js';
+import { openPullRequest } from '../src/open/open.js';
 import { App, type ProcessesReader } from '../src/ui/App.js';
 import { git, repo, ROOT, tempDir } from './helpers.js';
 
@@ -214,6 +215,111 @@ describe('panel app processes', () => {
       git(dir, 'worktree', 'add', '-q', join(tempDir(), 'wt'), '-b', 'feat/wt');
       await until(() => t.frames.at(-1)!.includes('WORKTREES 2'), 'the new worktree');
       await until(() => procs.state.calls === 2, 'a processes read for the new worktree', 3_000);
+    } finally {
+      app.unmount();
+    }
+  });
+});
+
+describe('panel focus and PR shortcut', () => {
+  it('switches sections and returns to the overview', async () => {
+    const dir = repo({ 'a.txt': 'a\n' });
+    const { runner } = runnerFor({ main: 1 });
+    const links: string[] = [];
+    const intercept: Runner = async (program, args, opts) => {
+      if (program !== 'open' && program !== 'xdg-open') return runner(program, args, opts);
+      links.push(...args);
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    const { t, app } = start(dir, intercept, fakeProcesses().read);
+    try {
+      const shown = (text: string) => t.frames.at(-1)?.includes(text) === true;
+      await until(() => shown('pr of main'), 'PR');
+      t.stdin.write('b');
+      await until(() => links.length > 0, 'PR link');
+      assert.deepEqual(links, ['https://github.com/example/repo/pull/7']);
+      t.stdin.write('a');
+      await until(() => shown('AGENTS') && shown('esc back'), 'agent focus');
+      assert.ok(!shown('CHANGES'));
+      t.stdin.write('w');
+      await until(() => shown('WORKTREES'), 'worktree focus');
+      t.stdin.write('c');
+      await until(() => shown('COMMITS') || shown('RECENT'), 'commit focus');
+      t.stdin.write('f');
+      await until(() => shown('CHANGES') && shown('esc back'), 'file focus');
+      t.stdin.write('\x1b');
+      await until(() => shown('pr of main') && shown('CHANGES'), 'overview');
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('only hands web links without credentials to the browser as a single argument', async () => {
+    const calls: string[][] = [];
+    const runner: Runner = async (_program, args) => {
+      calls.push([...args]);
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    for (const bad of ['file:///tmp/file', 'javascript:alert(1)', 'https://name@example.org/', 'broken']) {
+      await assert.rejects(openPullRequest(bad, '.', runner), /invalid/);
+    }
+    const url = 'https://example.org/pull/42?a=1&b=2';
+    await openPullRequest(url, '.', runner);
+    assert.deepEqual(calls, [[url]]);
+  });
+});
+
+it('opens the selected diff and returns to the same file with escape', async () => {
+  const dir = repo({ 'a.txt': 'first\n', 'b.txt': 'second\n' }, { commit: false });
+  const t = terminal();
+  const { runner } = runnerFor({});
+  const app = render(createElement(App, { dir, runner }), {
+    stdin: t.stdin as never, stdout: t.stdout as never, debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  try {
+    await until(() => t.frames.some((f) => f.includes('CHANGES 2')), 'changed files');
+    // One batch, as key repeat or `rex send jd` delivers it.
+    t.stdin.write('jd');
+    await until(() => t.frames.some((f) => f.includes('DIFF') && f.includes('+second')), 'diff content');
+    const before = t.frames.length;
+    t.stdin.write('\x1b');
+    await until(() => t.frames.slice(before).some((f) => /▸.*b\.txt/.test(f)), 'restored cursor');
+  } finally {
+    app.unmount();
+  }
+});
+
+describe('since you left', () => {
+  it('sums up what changed while the panel was hidden, until esc', async () => {
+    const dir = repo({ 'a.txt': 'a\n' });
+    let placement = 'placed';
+    let listings = 0;
+    const { runner } = runnerFor({ main: 1 });
+    const rex: Runner = async (program, args, opts) => {
+      if (args[1] !== 'block') return runner(program, args, opts);
+      assert.deepEqual(args, ['--autostart=false', 'block', 'ls', '-s', 'block:panel', '--json']);
+      listings++;
+      return { code: 0, stdout: JSON.stringify({ blocks: [{ block_id: 'block:panel', placement }] }), stderr: '' };
+    };
+    const t = terminal();
+    const app = render(createElement(App, { dir, block: 'block:panel', runner: rex, readProcesses: fakeProcesses().read }), {
+      stdin: t.stdin as never, stdout: t.stdout as never, debug: true, patchConsole: false, exitOnCtrlC: false,
+    });
+    const last = (): string => t.frames.at(-1) ?? '';
+    try {
+      await until(() => last().includes('pr of main'), 'the first PR');
+      placement = 'detached';
+      const seen = listings;
+      // The second listing from here starts only after the first one, which saw the hide, was handled.
+      await until(() => listings >= seen + 2, 'the hide to be noticed');
+      git(dir, 'commit', '-q', '--allow-empty', '-m', 'made while hidden');
+      assert.ok(!last().includes('SINCE YOU LEFT'));
+      placement = 'placed';
+      await until(() => last().includes('SINCE YOU LEFT'), 'the recap');
+      assert.match(last(), /1 new commit\b/);
+      t.stdin.write('\x1b');
+      await until(() => !last().includes('SINCE YOU LEFT'), 'the recap to go');
+      assert.match(last(), /pr of main/);
     } finally {
       app.unmount();
     }

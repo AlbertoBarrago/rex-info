@@ -35,8 +35,10 @@ local TERMINAL = "com.superlogical.terminal"
 -- user bin dirs are prepended so an `npm link`ed binary, git, gh, rex-nvim
 -- and `node` are found, including node from version managers (volta, mise,
 -- asdf, fnm). With nvm, set REX_INFO_BIN above to an absolute path, or add
--- nvm's current bin directory here. `/usr/sbin` comes last: macOS keeps lsof
--- there (the processes section), and Rex's own PATH may lack it.
+-- nvm's current bin directory here. `/usr/sbin` comes after them: macOS keeps lsof
+-- there (the processes section), and Rex's own PATH may lack it. The app
+-- bundle is where macOS keeps `rex` itself, which the panel runs to tell when
+-- it is hidden: only a shell in a pane gets that directory on its PATH.
 local home = os.getenv("HOME") or ""
 local EXTRA_PATH = {
   home .. "/.local/bin",
@@ -50,6 +52,7 @@ local EXTRA_PATH = {
   "/opt/homebrew/bin",
   "/usr/local/bin",
   "/usr/sbin",
+  home .. "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS",
 }
 
 local function search_path()

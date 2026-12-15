@@ -17,6 +17,7 @@ import {
   layoutProcesses,
   MAX_PROCESS_ROWS,
   moveSelection,
+  noticeBudget,
   processDemand,
   processSummary,
   resolveSelection,
@@ -24,6 +25,7 @@ import {
 } from '../src/ui/model.js';
 import { BANNER_ROWS, BANNER_WIDTH, FACE, FACE_COMPACT, WORD_INFO, WORD_REX, wordmark } from '../src/ui/brand.js';
 import { Panel, type PanelProps } from '../src/ui/Panel.js';
+import type { Recap } from '../src/ui/recap.js';
 import { osc7 } from '../src/ui/run.js';
 import { watchRepo } from '../src/ui/watch.js';
 import { commit, repo, ROOT, tempDir } from './helpers.js';
@@ -484,5 +486,76 @@ describe('process model', () => {
     assert.equal(keyBarText(keyBar(41)), 'j/k enter open / find o r p q quit');
     assert.equal(keyBarText(keyBar(20)), 'j/k enter / o r p q');
     assert.equal(keyBarText(keyBar(5)), 'j/k enter / o r p q');
+  });
+});
+
+describe('focused sections', () => {
+  it('clamps a stale commit offset and keeps the heading and back key visible', () => {
+    const out = render({ height: 3, focus: { section: 'commits', offset: 100 } });
+    assert.match(out, /COMMITS/);
+    assert.match(out, /2222222/);
+    assert.doesNotMatch(out, /1111111/);
+    assert.match(out, /esc back/);
+  });
+
+  it('scrolls through individual process rows under the worktree', () => {
+    const list = Array.from({ length: 10 }, (_, i) => proc({ pid: 2000 + i, worktree: '/work/app' }));
+    const out = render({ height: 4, width: 70, focus: { section: 'worktrees', offset: 10 }, processes: { ok: true, data: { list, partial: false } }, showProcesses: true });
+    assert.match(out, /pid 2009/);
+    assert.match(out, /hotfix/);
+    assert.doesNotMatch(out, /pid 2000/);
+  });
+});
+
+it('warns only when the open PR points to a different commit', () => {
+  const panel = (headSha: string) => render({ pr: { ok: true, data: { ...PR.data, headSha } } });
+  assert.match(panel('b'.repeat(40)), /HEAD differs/);
+  assert.doesNotMatch(panel('a'.repeat(40)), /HEAD differs/);
+});
+
+describe('alerts and the recap', () => {
+  const recap: Recap = {
+    hiddenMs: 600_000,
+    files: { added: [files[2]!], updated: [], cleared: ['a', 'b'] },
+    commits: [{ sha: '3'.repeat(40), shortSha: '3333333', subject: 'x', time: 1 }],
+    moreCommits: true,
+    steps: [{ pid: 1, text: 'code' }],
+    checks: { forge: 'github', number: 42, after: { pass: 5, fail: 1, pending: 2, failing: ['test (macos)'] }, newlyFailing: ['test (macos)'] },
+    unknown: [],
+  };
+
+  it('shows both above the changes, one fact per row', () => {
+    const out = render({ recap });
+    assert.match(out, /ATTENTION 1 PR #42 · 1 failed check/);
+    assert.match(out, /SINCE YOU LEFT 10m · esc dismiss\n 1\+ new commits\n 1 file changed, 2 cleared\n 1 step completed\n checks ✔5 ✖1 ●2/);
+    assert.ok(out.indexOf('SINCE YOU LEFT') < out.indexOf('CHANGES 3'));
+  });
+
+  it('says nothing without a recap or an alert', () => {
+    const out = render({ pr: { ok: false, error: { kind: 'no-pr' } } });
+    assert.doesNotMatch(out, /ATTENTION|SINCE YOU LEFT/);
+  });
+
+  it('never draws text over text: at every height that fits the lists and two notices, each row is whole', () => {
+    // 22 rows: what the sections need at least for this data (21: FIXED_ROWS, PR 3, worktrees 2, files 3, commits 2), and one notice.
+    for (let height = 22; height <= 40; height++) {
+      const lines = render({ recap, height }).split('\n').map((l) => l.trim());
+      for (const start of ['ATTENTION 1 PR #42 · 1 failed check', 'CHANGES 3', 'COMMITS since', 'PR #42', 'OPEN ✔5', 'WORKTREES 2', 'hotfix']) {
+        assert.ok(lines.some((l) => l.startsWith(start)), `height ${height}: no "${start}" row`);
+      }
+      const at = lines.findIndex((l) => l.startsWith('SINCE YOU LEFT'));
+      if (height >= 23) assert.ok(at > 0, `height ${height}: no recap`);
+      if (lines[at]?.endsWith('esc dismiss')) assert.equal(lines[at + 4], 'checks ✔5 ✖1 ●2', `height ${height}`);
+    }
+  });
+
+  it('gives the first alert a row before the recap, and the recap before the other alerts', () => {
+    const at = (room: number) => noticeBudget(FIXED_ROWS + 3 + 2 + 3 + 2 + room, info(), PR, 5, 4);
+    assert.deepEqual(at(0), { alerts: 1, recap: 'none', gap: false, rows: 1 });
+    assert.deepEqual(at(2), { alerts: 1, recap: 'line', gap: false, rows: 2 });
+    assert.deepEqual(at(4), { alerts: 3, recap: 'line', gap: false, rows: 4 });
+    assert.deepEqual(at(6), { alerts: 1, recap: 'full', gap: false, rows: 6 });
+    assert.deepEqual(at(20), { alerts: 3, recap: 'full', gap: true, rows: 9 });
+    assert.equal(noticeBudget(40, info(), PR, 0, 0).rows, 0);
   });
 });
