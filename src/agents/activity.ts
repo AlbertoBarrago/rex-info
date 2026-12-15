@@ -7,9 +7,10 @@ import { readStepsFile, stepsDir } from './steps.js';
 import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, RunningProcess, Step, Subagent } from '../core/types.js';
 
 /**
- * How much of a Claude Code transcript is read, from its end. Transcripts
- * grow to megabytes; the latest title, prompt and tool call are always near
- * the end, and the panel reads them every 10 s.
+ * How much of a Claude Code transcript, a session's or a subagent's, is
+ * read from its end. Transcripts grow to megabytes; the latest title,
+ * prompt and tool call are always near the end, and the panel reads them
+ * every 10 s.
  */
 export const TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 
@@ -261,8 +262,6 @@ export const MAX_SUBAGENTS = 8;
  * what is shown cannot bound the reads, and a workflow can start dozens.
  */
 export const MAX_SUBAGENT_READS = 32;
-/** Only the latest tool call of a subagent is needed: a smaller tail than the session's. */
-export const SUBAGENT_TAIL_BYTES = 64 * 1024;
 /**
  * How far back the pulse chart's tool calls are collected. Equal to
  * `SUBAGENT_TOOL_MS`: subagent files written before it are not read, so
@@ -305,7 +304,7 @@ async function readSubagent(file: string, mtime: number, now: number): Promise<{
   } catch (e) {
     if (!isMissing(e)) throw new Error(`${id}: ${message(e)}`);
   }
-  const t = parseTranscript((await readTailInfo(file, SUBAGENT_TAIL_BYTES)).text, { sidechain: true, since: now - PULSE_WINDOW_MS });
+  const t = parseTranscript((await readTailInfo(file, TRANSCRIPT_TAIL_BYTES)).text, { sidechain: true, since: now - PULSE_WINDOW_MS });
   const events = (t.pulse?.events ?? []).map((e) => ({ id: `${id}:${e.id}`, at: e.at, subagent: true }));
   const age = now - mtime;
   const running = !meta.finished && age <= (t.tool?.running ? SUBAGENT_TOOL_MS : SUBAGENT_QUIET_MS);

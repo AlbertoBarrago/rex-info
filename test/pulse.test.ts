@@ -104,6 +104,14 @@ describe('pulse: agent activity', () => {
     assert.equal(a?.subagents, undefined);
   });
 
+  it("keeps a subagent's calls made before a large tool result", async () => {
+    const result = rec({ type: 'user', isSidechain: true, timestamp: iso(NOW - 20_000), message: { content: [{ type: 'tool_result', tool_use_id: 's1', content: 'x'.repeat(200 * 1024) }] } });
+    const lines = [call('s1', NOW - 30_000, { isSidechain: true }), result, call('s2', NOW - 10_000, { isSidechain: true })];
+    const claudeDir = claudeHome(call('a', NOW - 40_000), [{ id: 'x1', lines, age: 10_000 }]);
+    const a = await readActivity(agent(200), { claudeDir, stepsDir: tempDir(), now: () => NOW });
+    assert.deepEqual(a?.pulse?.events.map((e) => e.id), ['a', 'x1:s1', 'x1:s2']);
+  });
+
   it('starts the known part at the oldest record read when the tail is cut', async () => {
     const filler = rec({ type: 'user', timestamp: iso(NOW - 60_000), message: { content: [{ type: 'tool_result', tool_use_id: 'z', content: 'x'.repeat(TRANSCRIPT_TAIL_BYTES) }] } });
     const claudeDir = claudeHome([call('lost', NOW - 90_000), filler, call('b', NOW - 2000)].join('\n'));
