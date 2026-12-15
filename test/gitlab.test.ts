@@ -37,6 +37,13 @@ const fullFlow = () => fakeGlab({ list: ok(fixture('gitlab-mr-list.json')), view
 const withMr = (extra: Record<string, unknown>) => ok(JSON.stringify({ ...(JSON.parse(fixture('gitlab-mr.json')) as Record<string, unknown>), ...extra }));
 
 describe('GitLab merge request', () => {
+  it('compares the source branch head, even when the pipeline runs on a synthetic merge', () => {
+    const sha = 'b'.repeat(40);
+    const head_pipeline = { id: 1, project_id: 2, sha: 'c'.repeat(40) };
+    assert.equal(parseMr(withMr({ sha, head_pipeline }).stdout).pr.headSha, sha);
+    assert.equal(parseMr(withMr({ sha: null, head_pipeline }).stdout).pr.headSha, undefined);
+  });
+
   it('reads the newest open MR of the branch and counts its pipeline jobs as checks', async () => {
     const runner = fullFlow();
     const pr = await readMr('/repo', 'feat/x', runner);

@@ -1,5 +1,5 @@
 import { execRunner, type ExecResult, type Runner } from '../core/exec.js';
-import { describePrError, GH_TIMEOUT_MS } from './pr.js';
+import { describePrError, GH_TIMEOUT_MS, sourceHead } from './pr.js';
 import type { CheckSummary, PrError, PullRequest, Section } from '../core/types.js';
 
 /** glab talks to the network like gh: the same timeout. */
@@ -150,6 +150,7 @@ export function parseMr(json: string): ParsedMr {
       url,
       isDraft: raw.draft === true || raw.work_in_progress === true,
       checks: { pass: 0, fail: 0, pending: 0, failing: [] },
+      ...sourceHead(raw.sha),
       ...reviewAndConflicts(raw),
     },
     ...(pipeline ? { pipeline } : {}),

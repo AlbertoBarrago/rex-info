@@ -1,4 +1,4 @@
-import { describePrError, prLabel } from '../repo/pr.js';
+import { describePrError, prHeadMismatch, prLabel } from '../repo/pr.js';
 import { describeProcessesError } from '../agents/procs.js';
 import type { AgentActivity, AgentTool, ChangedFile, Endpoint, GitOperation, ProjectInfo, PullRequest, Step } from '../core/types.js';
 
@@ -140,6 +140,7 @@ export function formatText(info: ProjectInfo, now = Date.now()): string {
     const label = prLabel(pr);
     line(`${label.kind} ${label.ref} ${pr.title}`);
     line(`  ${pr.isDraft ? 'DRAFT' : pr.state}  ${pr.url}`);
+    if (info.status.ok && prHeadMismatch(pr, info.status.data.head)) line(`  local HEAD differs from ${label.kind} head`);
     const standing = prStanding(pr);
     if (standing.length) line(`  ${standing.join(', ')}`);
     const ch = pr.checks;

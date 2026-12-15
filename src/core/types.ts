@@ -124,6 +124,8 @@ export interface PullRequest {
   state: string;
   url: string;
   isDraft: boolean;
+  /** Full source branch commit SHA at the last forge refresh, when available. */
+  headSha?: string;
   checks: CheckSummary;
   /** Why the checks could not be read (GitLab: the pipeline's jobs). `checks` is then empty, not "no checks". */
   checksError?: string;
