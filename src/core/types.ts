@@ -276,7 +276,7 @@ export interface PulseEvent {
  * Tool calls made since `since`. Before `since` nothing is known: the
  * transcript tail read did not reach that far back (a busy session can
  * write more than the tail in a few minutes). Calls of subagents are best
- * effort: their own tails are smaller and only recent files are read.
+ * effort: `since` does not account for their tails, and only recent files are read.
  */
 export interface AgentPulse {
   since: number;

@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- Subagents' beats no longer go missing from the PULSE section after a large tool result: the last 256 KB of each subagent's transcript are read, as for the session's, instead of 64 KB. A very large result can still hide earlier calls.
+
 ## [0.8.0] - 2026-12-15
 
 A heart for every subagent.
