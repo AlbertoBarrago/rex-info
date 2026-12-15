@@ -45,7 +45,7 @@ export interface Budget {
   processNotes: number;
   /** Rows of the agents section, its heading and gap not included. 0 hides the section. */
   agents: number;
-  /** Rows of the pulse section (one chart, or a block per agent), its heading and gap not included. 0 hides it. */
+  /** Rows of the pulse section (one chart, or a block per agent and subagent), its heading and gap not included. 0 hides it. */
   pulse: number;
   /** The time axis under the pulse traces: after the traces, before the banner. */
   pulseAxis: boolean;
@@ -96,8 +96,8 @@ export function budget(
   procs: { rows: number; notes: number } = { rows: 0, notes: 0 },
   agentDemand = 0,
   pulseDemand = false,
-  /** Agents with a pulse: two or more ask for a block each. */
-  pulseAgents = 1,
+  /** Pulse traces, agents and their subagents at work: two or more ask for a block each. */
+  pulseTraces = 1,
 ): Budget {
   const files = info?.status.ok ? info.status.data.files.length : 0;
   const commits = info?.commits.ok ? info.commits.data.commits.length : 0;
@@ -130,7 +130,7 @@ export function budget(
   else if (agentDemand > 0 && left > AGENT_CHROME_ROWS) agents = Math.min(agentDemand, left - AGENT_CHROME_ROWS);
   // The pulse chart is last in line: only rows nothing else wants, and only with room for a readable chart.
   const unused = left - (agents - reserved) - (reserved === 0 && agents > 0 ? AGENT_CHROME_ROWS : 0) - PULSE_CHROME_ROWS;
-  const pulse = pulseDemand && unused >= MIN_PULSE_ROWS ? Math.min(unused, pulseRowDemand(pulseAgents)) : 0;
+  const pulse = pulseDemand && unused >= MIN_PULSE_ROWS ? Math.min(unused, pulseRowDemand(pulseTraces)) : 0;
   // The banner comes after everything, the pulse chart included: identity never pushes data off screen.
   // Not before the first snapshot: an empty panel has room for it, and the header would jump once a long list lands.
   const leftover = unused + PULSE_CHROME_ROWS - (pulse > 0 ? pulse + PULSE_CHROME_ROWS : 0);

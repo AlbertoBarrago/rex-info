@@ -1,4 +1,4 @@
-import type { Processes, ProcessesError, PulseEvent, RunningProcess, Section } from '../core/types.js';
+import type { Processes, ProcessesError, PulseEvent, RunningProcess, Section, Subagent } from '../core/types.js';
 
 /**
  * The pulse chart: Claude Code agents' tool calls drawn as a heart monitor's
@@ -11,11 +11,11 @@ export const MAX_PULSE_ROWS = 6;
 /** Bar rows at least: below this the section is not drawn. */
 export const MIN_PULSE_ROWS = 2;
 
-/** Trace rows of one agent's own chart, when each agent gets one. */
+/** Trace rows of one agent's (or subagent's) own chart, when each gets one. */
 export const AGENT_TRACE_ROWS = 2;
 /** One agent's block: its label row, then its trace. */
 export const AGENT_PULSE_ROWS = 1 + AGENT_TRACE_ROWS;
-/** Agents drawn with their own trace at most; the others fold into `+N more`. */
+/** Agents and subagents drawn with their own trace at most; the others fold into `+N more`. */
 export const MAX_PULSE_AGENTS = 4;
 
 /** The agent's identity in the history's keys: a pid alone can be reused by a later process. */
@@ -60,48 +60,72 @@ export function mergePulse(prev: PulseHistory | undefined, procs: Section<Proces
   return { since, seenAt: now, events };
 }
 
-/** One agent's share of the history, for its own trace. */
+/** One agent's share of the history, or one of its subagents', for its own trace. */
 export interface AgentTrace {
   proc: RunningProcess;
+  /** Set when the trace is this subagent's, running inside `proc`. */
+  sub?: Subagent;
   history: PulseHistory;
 }
 
 /**
  * Each agent's own calls, in the order of `agents` (the agents section's,
- * so the two read alike). Agents that carry no pulse are left out; the calls
- * of agents no longer running stay only in the whole history. A subagent's
- * calls are its session's, as they are keyed.
+ * so the two read alike), each followed by its subagents at work with
+ * theirs, in an order that does not change between reads. Agents that carry no pulse are left out; the calls of agents no
+ * longer running and of ended subagents stay only in the whole history,
+ * which the heading and the single chart draw from.
  */
 export function splitPulse(history: PulseHistory, agents: readonly RunningProcess[]): AgentTrace[] {
+  const entries = Object.entries(history.events);
+  const pick = (keep: (key: string, e: PulseEvent) => boolean): PulseHistory => ({
+    since: history.since,
+    seenAt: history.seenAt,
+    events: Object.fromEntries(entries.filter(([k, e]) => keep(k, e))),
+  });
   return agents
     .filter((p) => p.kind === 'agent' && p.activity?.pulse)
-    .map((proc) => {
+    .flatMap((proc): AgentTrace[] => {
       const prefix = `${agentKey(proc)}:`;
-      const events = Object.fromEntries(Object.entries(history.events).filter(([k]) => k.startsWith(prefix)));
-      return { proc, history: { since: history.since, seenAt: history.seenAt, events } };
+      // By id, not in the reader's order (last write first): parallel subagents would swap blocks at every read.
+      const subs = (proc.activity?.subagents ?? []).filter((s) => s.running).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      return [
+        { proc, history: pick((k, e) => k.startsWith(prefix) && !e.subagent) },
+        ...subs.map((sub) => ({ proc, sub, history: pick((k) => k.startsWith(`${prefix}${sub.id}:`)) })),
+      ];
     });
 }
 
-/** Rows the pulse section asks for, its heading and gap not included: one chart for a single agent, a block for each of several. */
-export function pulseRowDemand(agents: number): number {
-  if (agents <= 1) return MAX_PULSE_ROWS;
-  const shown = Math.min(agents, MAX_PULSE_AGENTS);
-  return shown * AGENT_PULSE_ROWS + (agents > shown ? 1 : 0);
+/**
+ * The `shown` traces to draw: agents before any subagent, so one agent's
+ * subagents never hide another agent, then subagents in order. The result
+ * keeps the order of `traces`, each subagent under its agent.
+ */
+export function pickTraces(traces: readonly AgentTrace[], shown: number): AgentTrace[] {
+  const ranked = [...traces.filter((t) => !t.sub), ...traces.filter((t) => t.sub)];
+  const kept = new Set(ranked.slice(0, shown));
+  return traces.filter((t) => kept.has(t));
 }
 
-/** How the section draws its rows: one chart of every call, or a block per agent and a `+N more` line. */
+/** Rows the pulse section asks for, its heading and gap not included: one chart for a single trace, a block for each of several (agents and subagents). */
+export function pulseRowDemand(traces: number): number {
+  if (traces <= 1) return MAX_PULSE_ROWS;
+  const shown = Math.min(traces, MAX_PULSE_AGENTS);
+  return shown * AGENT_PULSE_ROWS + (traces > shown ? 1 : 0);
+}
+
+/** How the section draws its rows: one chart of every call, or a block per trace and a `+N more` line. */
 export type PulseLayout = { kind: 'one'; rows: number } | { kind: 'each'; shown: number; more: number };
 
 /**
- * The layout for `agents` in `rows`: a block per agent when at least two
+ * The layout for `traces` in `rows`: a block each when at least two
  * blocks fit (with the `+N more` line when not all of them do), else one
  * chart of every call, so a short pane still has a heartbeat.
  */
-export function layoutPulse(agents: number, rows: number): PulseLayout {
-  if (agents >= 2) {
-    let shown = Math.min(agents, MAX_PULSE_AGENTS, Math.floor(rows / AGENT_PULSE_ROWS));
-    if (shown < agents) shown = Math.min(shown, Math.floor((rows - 1) / AGENT_PULSE_ROWS));
-    if (shown >= 2) return { kind: 'each', shown, more: agents - shown };
+export function layoutPulse(traces: number, rows: number): PulseLayout {
+  if (traces >= 2) {
+    let shown = Math.min(traces, MAX_PULSE_AGENTS, Math.floor(rows / AGENT_PULSE_ROWS));
+    if (shown < traces) shown = Math.min(shown, Math.floor((rows - 1) / AGENT_PULSE_ROWS));
+    if (shown >= 2) return { kind: 'each', shown, more: traces - shown };
   }
   return { kind: 'one', rows: Math.min(rows, MAX_PULSE_ROWS) };
 }

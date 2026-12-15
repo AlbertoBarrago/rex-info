@@ -85,8 +85,9 @@ rex-info steps done      # all done
   subagent replaces your plan. Only the agent that talks to the user
   declares steps; tell subagents in their brief not to run `rex-info steps`.
 - The panel already lists your subagents under you, from your session, with
-  the `description` you gave them: keep it short and telling, a few words in
-  the user's language.
+  the `description` you gave them, and while they work each has its own heart
+  and pulse trace with that description as its only label: keep it short and
+  telling, a few words in the user's language, different for each one.
 - Agents in other panes or worktrees are separate processes: each has its own
   steps and its own pulse trace, labeled with its session title. Declare only
   your own; never pass `--pid` to write another agent's steps unless the user

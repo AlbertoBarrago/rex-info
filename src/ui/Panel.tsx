@@ -2,7 +2,7 @@ import { Box, Text } from 'ink';
 import { ago, diffStat, fileLabel, KIND_MARK, oneLine, operationLabel, safe, toolLabel } from '../report/format.js';
 import { describePrError, prLabel } from '../repo/pr.js';
 import type { GitInfo } from '../report/snapshot.js';
-import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section } from '../core/types.js';
+import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Subagent } from '../core/types.js';
 import {
   baseName,
   budget,
@@ -24,7 +24,7 @@ import {
   viewportStart,
 } from './model.js';
 import { BANNER_GAP, BANNER_WIDTH, FACE, FACE_COMPACT, WORD_INFO, WORD_REX } from './brand.js';
-import { AGENT_TRACE_ROWS, bpm, brailleRows, ecgTrace, lastCall, layoutPulse, pulseAxis, splitPulse, traceColor, type AgentTrace, type PulseHistory } from './pulse.js';
+import { AGENT_TRACE_ROWS, bpm, brailleRows, ecgTrace, lastCall, layoutPulse, pickTraces, pulseAxis, splitPulse, traceColor, type AgentTrace, type PulseHistory } from './pulse.js';
 
 /** The rex-scry / rex-usage palette, so the Rex panels look like one family. */
 export const COLOR = {
@@ -509,6 +509,11 @@ function AgentLine({ mark, markColor, text, dim, bold, right }: { mark: string; 
   );
 }
 
+/** What a subagent is called, in its row and beside its heart. */
+function subagentLabel(sub: Subagent): string {
+  return sub.description ?? sub.agentType ?? sub.id;
+}
+
 function AgentRowView({ row, now, current }: { row: AgentRow; now: number; current: string | undefined }) {
   switch (row.kind) {
     case 'agent': {
@@ -559,7 +564,7 @@ function AgentRowView({ row, now, current }: { row: AgentRow; now: number; curre
       return <AgentLine mark="└" markColor={COLOR.info} text={toolLabel(row.tool)} dim={!row.tool.running} right={ago(now - row.tool.at)} />;
     case 'subagent': {
       const sub = row.sub;
-      const label = sub.description ?? sub.agentType ?? sub.id;
+      const label = subagentLabel(sub);
       // The tool only while it works: an ended subagent's last call is history.
       const text = sub.running && sub.tool ? `${label} · ${toolLabel(sub.tool)}` : label;
       return (
@@ -606,16 +611,16 @@ function Agents({ info, processes, rows, now }: { info: GitInfo; processes: Sect
  * faded on the older side, blank where nothing is known. The heart beats
  * while there were calls in the last minute; the axis under the traces
  * says how far back they reach and what a beat is. One chart for a single agent
- * (or when blocks do not fit); with several, a block per agent, each with
- * its own heart and rate, in the agents section's order. `columns` is the
+ * (or when blocks do not fit); with several, or with subagents at work, a
+ * block each, with its own heart and rate, in the agents section's order. `columns` is the
  * room inside the panel's padding.
  */
-function Pulse({ history, agents, rows, axis, columns, now, current }: { history: PulseHistory; agents: AgentTrace[]; rows: number; axis: boolean; columns: number; now: number; current: string | undefined }) {
+function Pulse({ history, traces, rows, axis, columns, now, current }: { history: PulseHistory; traces: AgentTrace[]; rows: number; axis: boolean; columns: number; now: number; current: string | undefined }) {
   const cols = Math.max(1, columns);
   const axisLine = axis ? pulseAxis(cols) : undefined;
   const rate = bpm(history, now);
   const last = lastCall(history, now);
-  const layout = layoutPulse(agents.length, rows);
+  const layout = layoutPulse(traces.length, rows);
   return (
     <Box marginTop={1} flexDirection="column">
       <Text wrap="truncate">
@@ -630,8 +635,8 @@ function Pulse({ history, agents, rows, axis, columns, now, current }: { history
         <Trace history={history} rows={layout.rows} cols={cols} now={now} />
       ) : (
         <>
-          {agents.slice(0, layout.shown).map((a) => (
-            <AgentTraceView key={a.proc.pid} pulse={a} cols={cols} now={now} current={current} />
+          {pickTraces(traces, layout.shown).map((t) => (
+            <AgentTraceView key={`${t.proc.pid}:${t.sub?.id ?? ''}`} pulse={t} cols={cols} now={now} current={current} />
           ))}
           {layout.more > 0 ? <Text dimColor>{`  +${layout.more} more`}</Text> : null}
         </>
@@ -646,9 +651,9 @@ function Heart({ beating, now }: { beating: boolean; now: number }) {
   return <Text color={beating && Math.floor(now / 1000) % 2 === 0 ? COLOR.bad : COLOR.frame}>♥</Text>;
 }
 
-/** One agent's block: its own heart, name and title (like its row in the agents section), its rate, then its trace. */
+/** One agent's or subagent's block: its own heart, name and title (like its row in the agents section), its rate, then its trace. */
 function AgentTraceView({ pulse, cols, now, current }: { pulse: AgentTrace; cols: number; now: number; current: string | undefined }) {
-  const p = pulse.proc;
+  const { proc: p, sub } = pulse;
   const rate = bpm(pulse.history, now);
   const where = p.worktree !== current ? clip(baseName(p.worktree), 16) : '';
   return (
@@ -656,13 +661,13 @@ function AgentTraceView({ pulse, cols, now, current }: { pulse: AgentTrace; cols
       <Box>
         <Box flexShrink={0}>
           <Text>
-            <Heart beating={rate > 0} now={now} /> {safe(p.agent ?? p.command)}
-            {where ? <Text dimColor> {safe(where)}</Text> : null}{' '}
+            <Heart beating={rate > 0} now={now} /> {sub ? <Text color={COLOR.accent2}>{SUBAGENT_MARK}</Text> : safe(p.agent ?? p.command)}
+            {where && !sub ? <Text dimColor> {safe(where)}</Text> : null}{' '}
           </Text>
         </Box>
         <Box flexGrow={1} flexShrink={1} minWidth={1}>
           <Text wrap="truncate" dimColor>
-            {safe(oneLine(p.activity?.title ?? p.activity?.prompt ?? ''))}
+            {safe(oneLine(sub ? subagentLabel(sub) : (p.activity?.title ?? p.activity?.prompt ?? '')))}
           </Text>
         </Box>
         <Box flexShrink={0}>
@@ -748,8 +753,8 @@ function KeyBar({ status, columns }: { status: Status | undefined; columns: numb
  */
 export function Panel({ info, pr, selected, width, height, refreshing, prLoading, status, now, processes, showProcesses = false, pulse }: PanelProps) {
   // Split in the agents section's order, so a block sits where its agent's row does.
-  const agentPulses = pulse && processes?.ok ? splitPulse(pulse, activeAgents(processes.data.list)) : [];
-  const b = budget(height, info, pr, processDemand(processes, showProcesses), agentsDemand(processes), pulse !== undefined, agentPulses.length);
+  const traces = pulse && processes?.ok ? splitPulse(pulse, activeAgents(processes.data.list)) : [];
+  const b = budget(height, info, pr, processDemand(processes, showProcesses), agentsDemand(processes), pulse !== undefined, traces.length);
   const current = info?.worktrees.ok ? info.worktrees.data.find((w) => w.current)?.path : undefined;
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={height}>
@@ -775,7 +780,7 @@ export function Panel({ info, pr, selected, width, height, refreshing, prLoading
             <Worktrees info={info} limit={b.worktrees} processes={processes} showProcesses={showProcesses} processRows={b.processes} noteRows={b.processNotes} now={now} />
           </Box>
           <Agents info={info} processes={processes} rows={b.agents} now={now} />
-          {pulse && b.pulse > 0 ? <Pulse history={pulse} agents={agentPulses} rows={b.pulse} axis={b.pulseAxis} columns={Math.max(0, width - 2)} now={now} current={current} /> : null}
+          {pulse && b.pulse > 0 ? <Pulse history={pulse} traces={traces} rows={b.pulse} axis={b.pulseAxis} columns={Math.max(0, width - 2)} now={now} current={current} /> : null}
         </Box>
       ) : (
         <Box flexGrow={1} />

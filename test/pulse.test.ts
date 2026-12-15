@@ -20,6 +20,7 @@ import {
   MAX_PULSE_AGENTS,
   MAX_PULSE_ROWS,
   mergePulse,
+  pickTraces,
   pulseAxis,
   pulseRowDemand,
   PULSE_LEGEND,
@@ -283,13 +284,76 @@ describe('pulse: per agent', () => {
     events: Object.fromEntries([ev(a1, 'x', NOW - 1000), ev(a1, 's1', NOW - 2000, true), ev(a2, 'y', NOW - 3000), ['999-1:gone', { id: 'gone', at: NOW - 4000 }]]),
   };
 
-  it("splits the history by agent, in the given order, a subagent's calls with its session", () => {
+  it("splits the history by agent, in the given order, an ended subagent's calls only in the whole history", () => {
     const split = splitPulse(history, [a2, quiet, a1]);
     assert.deepEqual(split.map((s) => s.proc.pid), [302, 301]);
-    assert.deepEqual(Object.values(split[1]!.history.events).map((e) => e.id).sort(), ['s1', 'x']);
+    assert.deepEqual(Object.values(split[1]!.history.events).map((e) => e.id), ['x']);
     assert.equal(bpm(split[0]!.history, NOW), 1);
     // Same window as the whole history, so every trace lines up.
     assert.equal(split[0]!.history.since, history.since);
+  });
+
+  const withSubs = (p: RunningProcess, subs: Array<{ id: string; running: boolean }>): RunningProcess => ({
+    ...p,
+    activity: { ...p.activity!, subagents: subs.map((s) => ({ ...s, description: `task ${s.id}`, updatedAt: NOW })) },
+  });
+  const render = (list: RunningProcess[], h: PulseHistory, height = 60, width = 50): string[] =>
+    renderToString(
+      createElement(Panel, { info: layoutInfo(), pr: undefined, selected: undefined, width, height, refreshing: false, prLoading: false, status: undefined, now: NOW, processes: procs(list), pulse: h }),
+      { columns: width },
+    )
+      .replace(/\x1b\[[0-9;]*m/g, '')
+      .split('\n');
+
+  it('gives each subagent at work its own trace, under its agent, as the reader keys its calls', () => {
+    const p1 = withSubs({ ...a1, activity: { ...a1.activity!, pulse: { since: history.since, events: [
+      { id: 'x', at: NOW - 1000 },
+      { id: 'aa:t1', at: NOW - 2000, subagent: true },
+      { id: 'aa:t2', at: NOW - 3000, subagent: true },
+      { id: 'aab:t3', at: NOW - 4000, subagent: true },
+      { id: 'old:t4', at: NOW - 5000, subagent: true },
+    ] } } }, [{ id: 'aa', running: true }, { id: 'aab', running: true }, { id: 'old', running: false }]);
+    const h = mergePulse(undefined, procs([p1, a2]), NOW, PULSE_WINDOW_MS)!;
+    const ids = splitPulse(h, [p1, a2]).map((t) => [t.proc.pid, t.sub?.id, Object.values(t.history.events).map((e) => e.id)]);
+    assert.deepEqual(ids, [
+      [301, undefined, ['x']],
+      [301, 'aa', ['aa:t1', 'aa:t2']],
+      [301, 'aab', ['aab:t3']],
+      [302, undefined, []],
+    ]);
+    // The whole history still counts every call.
+    assert.equal(bpm(h, NOW), 5);
+  });
+
+  it('keeps the subagents in the same order whichever wrote last', () => {
+    const order = (ids: string[]): Array<string | undefined> => splitPulse(history, [withSubs(a1, ids.map((id) => ({ id, running: true })))]).map((t) => t.sub?.id);
+    assert.deepEqual(order(['b', 'c', 'a']), [undefined, 'a', 'b', 'c']);
+    assert.deepEqual(order(['c', 'a', 'b']), order(['b', 'c', 'a']));
+  });
+
+  it('keeps every agent before any subagent when not all fit, in the same order', () => {
+    const p1 = withSubs(a1, ['1', '2', '3', '4'].map((id) => ({ id, running: true })));
+    const picked = pickTraces(splitPulse(history, [p1, a2]), MAX_PULSE_AGENTS);
+    assert.deepEqual(picked.map((t) => `${t.proc.pid}${t.sub ? `/${t.sub.id}` : ''}`), ['301', '301/1', '301/2', '302']);
+  });
+
+  it('draws a heart for a single agent and one for its subagent, and one chart once it ends or the pane is short', () => {
+    const events = Object.fromEntries([ev(a1, 'x', NOW - 1000), ev(a1, 'aa:t1', NOW - 2000, true), ev(a1, 'aa:t2', NOW - 3000, true)]);
+    const h: PulseHistory = { since: NOW - PULSE_WINDOW_MS, seenAt: NOW, events };
+    const working = withSubs(a1, [{ id: 'aa', running: true }]);
+    const lines = render([working], h);
+    assert.ok(lines.every((l) => [...l].length <= 50), lines.join('\n'));
+    const at = lines.findIndex((l) => l.includes('PULSE'));
+    assert.match(lines[at]!, /♥ PULSE 3 bpm/);
+    assert.match(lines[at + 1]!, /^ ♥ claude build the parser\s+1 bpm$/);
+    assert.match(lines[at + 1 + AGENT_PULSE_ROWS]!, /^ ♥ ↳ task aa\s+2 bpm$/);
+    assert.match(lines[at + 2 + AGENT_PULSE_ROWS]!, /[\u2801-\u28ff]/);
+
+    const hearts = (ls: string[]): number => ls.filter((l) => l.includes('♥')).length;
+    assert.equal(hearts(render([withSubs(a1, [{ id: 'aa', running: false }])], h)), 1);
+    // Every height: either the two blocks or the single chart, never one block alone.
+    const counts = new Set(Array.from({ length: 50 }, (_, i) => hearts(render([working], h, 10 + i))));
+    assert.deepEqual([...counts].sort(), [0, 1, 3]);
   });
 
   it('asks for one chart for one agent and a block each for several, capped', () => {
@@ -319,7 +383,7 @@ describe('pulse: per agent', () => {
     const at = lines.findIndex((l) => l.includes('PULSE'));
     // The heading counts every call, those of agents gone included.
     assert.match(lines[at]!, /♥ PULSE 4 bpm/);
-    assert.match(lines[at + 1]!, /^ ♥ claude build the parser\s+2 bpm$/);
+    assert.match(lines[at + 1]!, /^ ♥ claude build the parser\s+1 bpm$/);
     assert.match(lines[at + 2]!, /[\u2801-\u28ff]/);
     assert.match(lines[at + 1 + AGENT_PULSE_ROWS]!, /^ ♥ claude docs write the docs\s+1 bpm$/);
   });
