@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Focus one section with `a` (agents), `w` (worktrees), `f` (files) or `c` (commits), scroll it with `j`/`k`, and go back with `esc`.
+- `b` opens the branch's PR or MR in the browser. Only `http` and `https` links without credentials are opened.
+- `d` previews the selected file's diff inside the panel, staged and unstaged changes apart.
+- **HEAD differs** beside the PR or MR when its source commit is not the local HEAD, in the panel and in `rex-info status`. `status --json` carries it as `pr.data.headSha` (additive, schema 1 still holds).
+- **ATTENTION**: questions and approvals the agents are waiting on, then the PR's failed checks, conflicts and requested changes.
+- Codex activity: status, prompt, tool, plan and pulse, when the agent holds exactly one session file open. Declared steps still win.
+- **SINCE YOU LEFT**: what changed while the panel was hidden (commits, files, completed steps, checks, branch), until `esc`.
+
+### Changed
+
+- The Rex action adds the directory of the `rex` program to the panel's `PATH` on macOS, for SINCE YOU LEFT. Copy `rex-info.lua` again and reload.
+
 ### Fixed
 
 - Subagents' beats no longer go missing from the PULSE section after a large tool result: the last 256 KB of each subagent's transcript are read, as for the session's, instead of 64 KB. A very large result can still hide earlier calls.
