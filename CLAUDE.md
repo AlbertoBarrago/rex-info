@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for coding agents working in this repository. `AGENTS.md` (Codex) links to this file and `.agents/skills` to `.claude/skills`: edit only the originals.
 
 ## What this is
 
