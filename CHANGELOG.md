@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-16
+
+Focus on one section, see who is waiting for you, and what changed while you were away.
+
 ### Added
 
 - Focus one section with `a` (agents), `w` (worktrees), `f` (files) or `c` (commits), scroll it with `j`/`k`, and go back with `esc`.
