@@ -630,10 +630,11 @@ function Agents({ info, processes, rows, now, viewport }: { viewport?: { start: 
  * while there were calls in the last minute; the axis under the traces
  * says how far back they reach and what a beat is. One chart for a single agent
  * (or when blocks do not fit); with several, or with subagents at work, a
- * block each, with its own heart and rate, in the agents section's order. `columns` is the
- * room inside the panel's padding.
+ * block each, with its own heart and rate, in the agents section's order, and
+ * with `gaps` an empty row above it. `columns` is the room inside the
+ * panel's padding.
  */
-function Pulse({ history, traces, rows, axis, columns, now, current }: { history: PulseHistory; traces: AgentTrace[]; rows: number; axis: boolean; columns: number; now: number; current: string | undefined }) {
+function Pulse({ history, traces, rows, axis, gaps, columns, now, current }: { history: PulseHistory; traces: AgentTrace[]; rows: number; axis: boolean; gaps: boolean; columns: number; now: number; current: string | undefined }) {
   const cols = Math.max(1, columns);
   const axisLine = axis ? pulseAxis(cols) : undefined;
   const rate = bpm(history, now);
@@ -654,7 +655,7 @@ function Pulse({ history, traces, rows, axis, columns, now, current }: { history
       ) : (
         <>
           {pickTraces(traces, layout.shown).map((t) => (
-            <AgentTraceView key={`${t.proc.pid}:${t.sub?.id ?? ''}`} pulse={t} cols={cols} now={now} current={current} />
+            <AgentTraceView key={`${t.proc.pid}:${t.sub?.id ?? ''}`} pulse={t} gap={gaps} cols={cols} now={now} current={current} />
           ))}
           {layout.more > 0 ? <Text dimColor>{`  +${layout.more} more`}</Text> : null}
         </>
@@ -670,12 +671,12 @@ function Heart({ beating, now }: { beating: boolean; now: number }) {
 }
 
 /** One agent's or subagent's block: its own heart, name and title (like its row in the agents section), its rate, then its trace. */
-function AgentTraceView({ pulse, cols, now, current }: { pulse: AgentTrace; cols: number; now: number; current: string | undefined }) {
+function AgentTraceView({ pulse, gap, cols, now, current }: { pulse: AgentTrace; gap: boolean; cols: number; now: number; current: string | undefined }) {
   const { proc: p, sub } = pulse;
   const rate = bpm(pulse.history, now);
   const where = p.worktree !== current ? clip(baseName(p.worktree), 16) : '';
   return (
-    <Box flexDirection="column">
+    <Box marginTop={gap ? 1 : 0} flexDirection="column">
       <Box>
         <Box flexShrink={0}>
           <Text>
@@ -856,7 +857,7 @@ export function Panel({ info, pr, focus, recap, selected, width, height, refresh
             <Worktrees info={info} limit={b.worktrees} processes={processes} showProcesses={showProcesses} processRows={b.processes} noteRows={b.processNotes} now={now} />
           </Box>
           <Agents info={info} processes={processes} rows={b.agents} now={now} />
-          {pulse && b.pulse > 0 ? <Pulse history={pulse} traces={traces} rows={b.pulse} axis={b.pulseAxis} columns={Math.max(0, width - 2)} now={now} current={current} /> : null}
+          {pulse && b.pulse > 0 ? <Pulse history={pulse} traces={traces} rows={b.pulse} axis={b.pulseAxis} gaps={b.pulseGaps} columns={Math.max(0, width - 2)} now={now} current={current} /> : null}
         </Box>
       ) : (
         <Box flexGrow={1} />
