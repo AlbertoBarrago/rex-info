@@ -7,7 +7,7 @@ import { createElement } from 'react';
 import { parseTranscript, projectDirName, PULSE_WINDOW_MS, readActivity, TRANSCRIPT_TAIL_BYTES } from '../src/agents/activity.js';
 import type { GitInfo } from '../src/report/snapshot.js';
 import type { AgentActivity, Processes, ProcessesError, RunningProcess, Section } from '../src/core/types.js';
-import { budget, FIXED_ROWS } from '../src/ui/model.js';
+import { agentsDemand, budget, FIXED_ROWS } from '../src/ui/model.js';
 import { Panel } from '../src/ui/Panel.js';
 import {
   AGENT_PULSE_ROWS,
@@ -353,9 +353,10 @@ describe('pulse: per agent', () => {
     assert.ok(lines.every((l) => [...l].length <= 50), lines.join('\n'));
     const at = lines.findIndex((l) => l.includes('PULSE'));
     assert.match(lines[at]!, /♥ PULSE 3 bpm/);
-    assert.match(lines[at + 1]!, /^ ♥ claude build the parser\s+1 bpm$/);
-    assert.match(lines[at + 1 + AGENT_PULSE_ROWS]!, /^ ♥ ↳ task aa\s+2 bpm$/);
-    assert.match(lines[at + 2 + AGENT_PULSE_ROWS]!, /[\u2801-\u28ff]/);
+    assert.equal(lines[at + 1]!.trim(), '');
+    assert.match(lines[at + 2]!, /^ ♥ claude build the parser\s+1 bpm$/);
+    assert.match(lines[at + 3 + AGENT_PULSE_ROWS]!, /^ ♥ ↳ task aa\s+2 bpm$/);
+    assert.match(lines[at + 4 + AGENT_PULSE_ROWS]!, /[\u2801-\u28ff]/);
 
     const hearts = (ls: string[]): number => ls.filter((l) => l.includes('♥')).length;
     assert.equal(hearts(render([withSubs(a1, [{ id: 'aa', running: false }])], h)), 1);
@@ -370,6 +371,42 @@ describe('pulse: per agent', () => {
     assert.equal(pulseRowDemand(MAX_PULSE_AGENTS + 3), MAX_PULSE_AGENTS * AGENT_PULSE_ROWS + 1);
     assert.equal(budget(80, layoutInfo(), undefined, undefined, 0, true, 3).pulse, 3 * AGENT_PULSE_ROWS);
     assert.equal(budget(80, layoutInfo(), undefined, undefined, 0, true, 1).pulse, MAX_PULSE_ROWS);
+  });
+
+  it('puts an empty row above every block only once the traces and the axis have theirs, before the banner', () => {
+    for (const traces of [2, 3, 4, 6]) {
+      const shown = Math.min(traces, MAX_PULSE_AGENTS);
+      const at = (h: number) => budget(FIXED_ROWS + h, layoutInfo(), undefined, undefined, 0, true, traces);
+      const heights = Array.from({ length: 50 }, (_, h) => h);
+      // The first height with the axis: the gaps need one more row per block, and win over the banner there.
+      const axis = heights.find((h) => at(h).pulseAxis && at(h).pulse === pulseRowDemand(traces))!;
+      const gaps = heights.find((h) => at(h).pulseGaps)!;
+      assert.equal(gaps, axis + shown, `${traces} traces`);
+      assert.equal(at(gaps).pulse, pulseRowDemand(traces));
+      assert.equal(at(gaps).banner, false);
+      assert.equal(at(49).banner, true);
+    }
+    // The single chart has no blocks to space.
+    assert.equal(budget(80, layoutInfo(), undefined, undefined, 0, true, 1).pulseGaps, false);
+  });
+
+  it('keeps every block label, the axis and the key bar at any height, with or without the gaps', () => {
+    const p1 = withSubs(a1, ['1', '2', '3', '4', '5'].map((id) => ({ id, running: true })));
+    const list = [p1, a2];
+    let gapped = 0;
+    for (let h = 12; h <= 70; h++) {
+      const lines = render(list, history, h);
+      const b = budget(h, layoutInfo(), undefined, undefined, agentsDemand(procs(list)), true, splitPulse(history, list).length);
+      const layout = layoutPulse(7, b.pulse);
+      const at = lines.findIndex((l) => l.includes('PULSE'));
+      // The panel clips what overflows, so a row too many shows as a missing label or axis, not as a taller panel.
+      const labels = at < 0 ? 0 : lines.slice(at + 1).filter((l) => l.startsWith(' ♥ ')).length;
+      assert.equal(labels, b.pulse > 0 && layout.kind === 'each' ? layout.shown : 0, `labels at height ${h}`);
+      assert.equal(lines.some((l) => l.includes('now ┤')), b.pulseAxis, `axis at height ${h}`);
+      assert.match(lines.at(-1)!, /enter/, `key bar at height ${h}`);
+      if (b.pulseGaps) gapped++;
+    }
+    assert.ok(gapped > 0);
   });
 
   it('draws blocks while two fit, with +N more for the rest, else one chart', () => {
@@ -391,9 +428,10 @@ describe('pulse: per agent', () => {
     const at = lines.findIndex((l) => l.includes('PULSE'));
     // The heading counts every call, those of agents gone included.
     assert.match(lines[at]!, /♥ PULSE 4 bpm/);
-    assert.match(lines[at + 1]!, /^ ♥ claude build the parser\s+1 bpm$/);
-    assert.match(lines[at + 2]!, /[\u2801-\u28ff]/);
-    assert.match(lines[at + 1 + AGENT_PULSE_ROWS]!, /^ ♥ claude docs write the docs\s+1 bpm$/);
+    assert.equal(lines[at + 1]!.trim(), '');
+    assert.match(lines[at + 2]!, /^ ♥ claude build the parser\s+1 bpm$/);
+    assert.match(lines[at + 3]!, /[\u2801-\u28ff]/);
+    assert.match(lines[at + 3 + AGENT_PULSE_ROWS]!, /^ ♥ claude docs write the docs\s+1 bpm$/);
   });
 
   it('keeps one chart, with no agent rows, for a single agent', () => {
