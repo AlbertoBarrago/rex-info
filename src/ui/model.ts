@@ -1,5 +1,5 @@
 import type { GitInfo } from '../report/snapshot.js';
-import { MIN_PULSE_ROWS, pulseRowDemand } from './pulse.js';
+import { layoutPulse, MIN_PULSE_ROWS, pulseRowDemand } from './pulse.js';
 import { BANNER_ROWS } from './brand.js';
 import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Subagent, Worktree } from '../core/types.js';
 
@@ -49,6 +49,8 @@ export interface Budget {
   pulse: number;
   /** The time axis under the pulse traces: after the traces, before the banner. */
   pulseAxis: boolean;
+  /** An empty row above every pulse block: after the traces and the axis, before the banner. */
+  pulseGaps: boolean;
   /** The mascot banner above the header: only on rows no section wants, so it never costs a list a row. */
   banner: boolean;
 }
@@ -136,8 +138,12 @@ export function budget(
   const leftover = unused + PULSE_CHROME_ROWS - (pulse > 0 ? pulse + PULSE_CHROME_ROWS : 0);
   // The axis only explains the traces: it gives way before any of them.
   const pulseAxis = pulse > 0 && leftover >= 1;
-  const banner = info !== undefined && leftover - (pulseAxis ? 1 : 0) >= BANNER_ROWS;
-  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents, pulse, pulseAxis, banner };
+  // Air between the blocks is the first thing to go, all of it at once so they stay evenly spaced.
+  const afterAxis = leftover - (pulseAxis ? 1 : 0);
+  const layout = layoutPulse(pulseTraces, pulse);
+  const gapRows = pulse > 0 && layout.kind === 'each' && afterAxis >= layout.shown ? layout.shown : 0;
+  const banner = info !== undefined && afterAxis - gapRows >= BANNER_ROWS;
+  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents, pulse, pulseAxis, pulseGaps: gapRows > 0, banner };
 }
 
 /** `12:03:44` in local time. */

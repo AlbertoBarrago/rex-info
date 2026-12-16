@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- The PULSE blocks have an empty row above each, so a label no longer touches the trace before it. The rows are taken only when the traces and the time axis have theirs, and before the banner.
+
 ### Fixed
 
 - Subagents' beats no longer go missing from the PULSE section after a large tool result: the last 256 KB of each subagent's transcript are read, as for the session's, instead of 64 KB. A very large result can still hide earlier calls.
