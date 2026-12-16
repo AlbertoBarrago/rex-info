@@ -1,16 +1,22 @@
 import { Box, Text } from 'ink';
 import { ago, diffStat, fileLabel, KIND_MARK, oneLine, operationLabel, safe, toolLabel } from '../report/format.js';
-import { describePrError, prLabel } from '../repo/pr.js';
+import type { Recap } from './recap.js';
+import { attention } from './attention.js';
+import { describePrError, prHeadMismatch, prLabel } from '../repo/pr.js';
 import type { GitInfo } from '../report/snapshot.js';
 import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Subagent } from '../core/types.js';
 import {
   baseName,
   budget,
+  focusLimit,
+  type Focus,
   clock,
   countProcesses,
   processesErrorLine,
   endpointsLabel,
   keyBar,
+  keyBarText,
+  noticeBudget,
   layoutProcesses,
   orderWorktrees,
   processDemand,
@@ -58,6 +64,8 @@ const KIND_COLOR: Record<ChangedFile['kind'], string> = {
 };
 
 export interface PanelProps {
+  focus?: Focus;
+  recap?: Recap;
   /** Undefined until the first git snapshot arrives. */
   info: GitInfo | undefined;
   /** Undefined until the first gh answer arrives. */
@@ -282,7 +290,7 @@ function Files({ info, selected, limit }: { info: GitInfo; selected: string | un
   );
 }
 
-function Commits({ info, limit, now }: { info: GitInfo; limit: number; now: number }) {
+function Commits({ info, limit, now, offset }: { offset?: number; info: GitInfo; limit: number; now: number }) {
   if (!info.commits.ok) {
     return (
       <Box flexDirection="column">
@@ -293,8 +301,9 @@ function Commits({ info, limit, now }: { info: GitInfo; limit: number; now: numb
   }
   const c = info.commits.data;
   // One row goes to the "more" line when the list is cut, here or by git.
-  const cut = c.commits.length > limit || c.truncated;
-  const shown = c.commits.slice(0, cut ? Math.max(1, limit - 1) : limit);
+  const cut = (offset === undefined && c.commits.length > limit) || c.truncated;
+  const start = offset ?? 0;
+  const shown = c.commits.slice(start, start + (cut ? Math.max(1, limit - 1) : limit));
   const hidden = c.commits.length - shown.length;
   const title = c.mode === 'range' ? `COMMITS` : 'RECENT';
   const extra = c.mode === 'range' ? `since ${c.base} · ${c.commits.length}${c.truncated ? '+' : ''}` : c.base ? `on ${c.base}` : undefined;
@@ -334,7 +343,7 @@ function prStateColor(pr: PullRequest): string {
   return COLOR.ok;
 }
 
-function Pr({ pr, failingLimit }: { pr: Section<PullRequest, PrError> | undefined; failingLimit: number }) {
+function Pr({ pr, failingLimit, head }: { head?: string; pr: Section<PullRequest, PrError> | undefined; failingLimit: number }) {
   if (!pr) {
     return (
       <Box flexDirection="column">
@@ -360,7 +369,7 @@ function Pr({ pr, failingLimit }: { pr: Section<PullRequest, PrError> | undefine
   const label = prLabel(p);
   return (
     <Box flexDirection="column">
-      <Heading title={label.kind} extra={label.ref} />
+      <Heading title={label.kind} extra={prHeadMismatch(p, head) ? label.ref + ' · HEAD differs' : label.ref} />
       <Text wrap="truncate">{safe(p.title)}</Text>
       <Text wrap="truncate">
         <Text color={prStateColor(p)} bold>
@@ -400,6 +409,7 @@ function ProcessRow({ proc, now }: { proc: RunningProcess; now: number }) {
 }
 
 function Worktrees({
+  viewport,
   info,
   limit,
   processes,
@@ -408,6 +418,7 @@ function Worktrees({
   noteRows,
   now,
 }: {
+  viewport?: { start: number; end: number };
   info: GitInfo;
   limit: number;
   processes: Section<Processes, ProcessesError> | undefined;
@@ -431,48 +442,47 @@ function Worktrees({
   // With the detail view off, a failed read still says why the counts are missing, in the heading: no extra row.
   const headingNote = processes && !processes.ok && !showProcesses ? processesErrorLine(processes.error) : summary;
   const layout = showProcesses ? layoutProcesses(list, shown, processRows) : undefined;
+  const rows = shown.flatMap((w) => {
+    const counts = countProcesses(list.filter((p) => p.worktree === w.path));
+    const flags = [w.locked ? 'locked' : '', w.prunable ? 'prunable' : ''].filter(Boolean).join(' ');
+    return [
+      <Box key={w.path}>
+        <Box flexShrink={0}>
+          <Text color={COLOR.accent}>{w.current ? '● ' : '  '}</Text>
+        </Box>
+        <Box flexGrow={1} flexShrink={1} minWidth={1}>
+          <Text wrap="truncate" bold={w.current}>
+            {safe(baseName(w.path))}
+            <Text dimColor> {safe(w.branch ?? (w.bare ? 'bare' : `detached ${w.head?.slice(0, 7) ?? ''}`))}</Text>
+          </Text>
+        </Box>
+        {flags ? (
+          <Box flexShrink={0}>
+            <Text color={COLOR.warn}> {flags}</Text>
+          </Box>
+        ) : null}
+        {counts.agents + counts.servers > 0 ? (
+          <Box flexShrink={0}>
+            <Text>
+              {counts.agents > 0 ? <Text color={PROCESS_COLOR.agent}> {PROCESS_MARK.agent}{counts.agents}</Text> : null}
+              {counts.subagents ? <Text color={COLOR.accent2}>{SUBAGENT_MARK}{counts.subagents}</Text> : null}
+              {counts.servers > 0 ? <Text color={PROCESS_COLOR.server}> {PROCESS_MARK.server}{counts.servers}</Text> : null}
+            </Text>
+          </Box>
+        ) : null}
+      </Box>,
+      ...(layout?.byWorktree.get(w.path) ?? []).map((p) => (
+        <ProcessRow key={`${p.pid}:${p.startedAt}`} proc={p} now={now} />
+      )),
+    ];
+  });
+  if (all.length > shown.length) rows.push(<Text key="more" dimColor>… {all.length - shown.length} more</Text>);
+  if (layout && layout.hidden > 0 && processRows > 0) rows.push(<Text key="hidden" dimColor>{`    +${layout.hidden} more`}</Text>);
+  if (showProcesses && processes && noteRows > 0) rows.push(<ProcessNote key="note" processes={processes} />);
   return (
     <Box flexDirection="column">
       <Heading title="WORKTREES" extra={headingNote ? `${all.length} · ${headingNote}` : String(all.length)} />
-      {shown.map((w) => {
-        const counts = countProcesses(list.filter((p) => p.worktree === w.path));
-        const flags = [w.locked ? 'locked' : '', w.prunable ? 'prunable' : ''].filter(Boolean).join(' ');
-        return (
-          <Box key={w.path} flexDirection="column">
-            <Box>
-              <Box flexShrink={0}>
-                <Text color={COLOR.accent}>{w.current ? '● ' : '  '}</Text>
-              </Box>
-              <Box flexGrow={1} flexShrink={1} minWidth={1}>
-                <Text wrap="truncate" bold={w.current}>
-                  {safe(baseName(w.path))}
-                  <Text dimColor> {safe(w.branch ?? (w.bare ? 'bare' : `detached ${w.head?.slice(0, 7) ?? ''}`))}</Text>
-                </Text>
-              </Box>
-              {flags ? (
-                <Box flexShrink={0}>
-                  <Text color={COLOR.warn}> {flags}</Text>
-                </Box>
-              ) : null}
-              {counts.agents + counts.servers > 0 ? (
-                <Box flexShrink={0}>
-                  <Text>
-                    {counts.agents > 0 ? <Text color={PROCESS_COLOR.agent}> {PROCESS_MARK.agent}{counts.agents}</Text> : null}
-                    {counts.subagents ? <Text color={COLOR.accent2}>{SUBAGENT_MARK}{counts.subagents}</Text> : null}
-                    {counts.servers > 0 ? <Text color={PROCESS_COLOR.server}> {PROCESS_MARK.server}{counts.servers}</Text> : null}
-                  </Text>
-                </Box>
-              ) : null}
-            </Box>
-            {(layout?.byWorktree.get(w.path) ?? []).map((p) => (
-              <ProcessRow key={`${p.pid}:${p.startedAt}`} proc={p} now={now} />
-            ))}
-          </Box>
-        );
-      })}
-      {all.length > shown.length ? <Text dimColor>… {all.length - shown.length} more</Text> : null}
-      {layout && layout.hidden > 0 && processRows > 0 ? <Text dimColor>{`    +${layout.hidden} more`}</Text> : null}
-      {showProcesses && processes && noteRows > 0 ? <ProcessNote processes={processes} /> : null}
+      {viewport ? rows.slice(viewport.start, viewport.end) : rows}
     </Box>
   );
 }
@@ -587,7 +597,15 @@ function AgentRowView({ row, now, current }: { row: AgentRow; now: number; curre
 }
 
 /** What each agent is doing: title, steps in progress, current tool. Drawn only in rows the budget gives it. */
-function Agents({ info, processes, rows, now }: { info: GitInfo; processes: Section<Processes, ProcessesError> | undefined; rows: number; now: number }) {
+function Agents({ info, processes, rows, now, viewport }: { viewport?: { start: number; end: number }; info: GitInfo; processes: Section<Processes, ProcessesError> | undefined; rows: number; now: number }) {
+  if (viewport && (!processes?.ok || !rows)) {
+    return (
+      <Box flexDirection="column">
+        <Heading title="AGENTS" />
+        {!processes ? <Text dimColor>loading…</Text> : !processes.ok ? <ErrorLine text={processesErrorLine(processes.error)} /> : <Text dimColor>no agent activity</Text>}
+      </Box>
+    );
+  }
   if (rows <= 0 || !processes?.ok) return null;
   const layout = layoutAgents(processes.data.list, rows);
   if (layout.length === 0) return null;
@@ -596,9 +614,9 @@ function Agents({ info, processes, rows, now }: { info: GitInfo; processes: Sect
   const agents = activeAgents(processes.data.list);
   const subs = agents.reduce((n, p) => n + runningSubagents(p), 0);
   return (
-    <Box marginTop={1} flexDirection="column">
+    <Box marginTop={viewport ? 0 : 1} flexDirection="column">
       <Heading title="AGENTS" extra={subs > 0 ? `${agents.length} ${SUBAGENT_MARK}${subs}` : String(agents.length)} />
-      {layout.map((row, i) => (
+      {(viewport ? layout.slice(viewport.start, viewport.end) : layout).map((row, i) => (
         <AgentRowView key={i} row={row} now={now} current={current} />
       ))}
     </Box>
@@ -728,23 +746,46 @@ function ProcessNote({ processes }: { processes: Section<Processes, ProcessesErr
 
 /** `columns` is the room inside the panel's padding: the bar drops words to fit it rather than cutting a key off. */
 function KeyBar({ status, columns }: { status: Status | undefined; columns: number }) {
+  const hints = keyBar(columns);
+  const room = columns - keyBarText(hints).length;
+  const extra = [' · d diff · awfc focus · b PR', ' · awfc focus · b PR'].find((text) => text.length <= room);
   return (
     <Text wrap="truncate">
       {status ? (
-        <Text color={TONE[status.tone]}>{safe(status.text)}</Text>
+        <Text color={TONE[status.tone]}>{safe(oneLine(status.text))}</Text>
       ) : (
         <Text dimColor>
-          {keyBar(columns).map((h, i) => (
+          {hints.map((h, i) => (
             <Text key={h.key}>
               {i > 0 ? ' ' : ''}
               <Text color={COLOR.accent}>{h.key}</Text>
               {h.label ? ` ${h.label}` : ''}
             </Text>
           ))}
+          {extra}
         </Text>
       )}
     </Text>
   );
+}
+
+/** One line per kind of change, each readable on its own: a short pane joins them on one row. */
+function recapLines(r: Recap): string[] {
+  const lines: string[] = [];
+  const plural = (n: number, word: string): string => `${word}${n === 1 ? '' : 's'}`;
+  if (r.branch) lines.push(`branch → ${safe(oneLine(r.branch.to ?? 'detached'))}`);
+  if (r.commits.length) lines.push(`${r.commits.length}${r.moreCommits ? '+' : ''} new ${plural(r.moreCommits ? 2 : r.commits.length, 'commit')}`);
+  const changed = r.files.added.length + r.files.updated.length;
+  const cleared = r.files.cleared.length;
+  const files = [changed ? `${changed} ${plural(changed, 'file')} changed` : '', cleared ? `${cleared} ${changed ? '' : `${plural(cleared, 'file')} `}cleared` : ''].filter(Boolean);
+  if (files.length) lines.push(files.join(', '));
+  if (r.steps.length) lines.push(`${r.steps.length} ${plural(r.steps.length, 'step')} completed`);
+  if (r.checks) {
+    const { pass, fail, pending } = r.checks.after;
+    lines.push(`checks ✔${pass} ✖${fail} ●${pending}`);
+  }
+  if (r.unknown.length) lines.push(`not compared: ${r.unknown.join(', ')}`);
+  return lines;
 }
 
 /**
@@ -752,10 +793,33 @@ function KeyBar({ status, columns }: { status: Status | undefined; columns: numb
  * with `renderToString`. Sections stack top to bottom; each one shows its
  * own error instead of disappearing.
  */
-export function Panel({ info, pr, selected, width, height, refreshing, prLoading, status, now, processes, showProcesses = false, pulse }: PanelProps) {
+export function Panel({ info, pr, focus, recap, selected, width, height, refreshing, prLoading, status, now, processes, showProcesses = false, pulse }: PanelProps) {
+  if (focus && info?.repo.ok) {
+    const rows = Math.max(1, height - 2);
+    const max = focusLimit(focus.section, height, info, processes, showProcesses);
+    const start = Math.min(max, focus.offset);
+    const viewport = { start, end: start + rows };
+    const demand = processDemand(processes, showProcesses);
+    return (
+      <Box flexDirection="column" paddingX={1} width={width} height={height}>
+        <Box flexDirection="column" flexGrow={1} overflow="hidden">
+          {focus.section === 'files' && <Files info={info} selected={selected} limit={Math.max(1, rows - Number(info.status.ok && !!info.status.data.countsError))} />}
+          {focus.section === 'commits' && <Commits info={info} now={now} limit={rows} offset={start} />}
+          {focus.section === 'agents' && <Agents info={info} processes={processes} rows={agentsDemand(processes)} now={now} viewport={viewport} />}
+          {focus.section === 'worktrees' && <Worktrees info={info} limit={Infinity} processes={processes} showProcesses={showProcesses} processRows={demand.rows} noteRows={demand.notes} now={now} viewport={viewport} />}
+        </Box>
+        {status ? <KeyBar status={status} columns={width - 2} /> : (
+          <Text dimColor wrap="truncate">esc back · j/k{max ? ` ${start + 1}/${max + 1}` : ''} · a w f c · b PR{focus.section === 'files' ? ' · d diff' : ''}</Text>
+        )}
+      </Box>
+    );
+  }
   // Split in the agents section's order, so a block sits where its agent's row does.
   const traces = pulse && processes?.ok ? splitPulse(pulse, activeAgents(processes.data.list)) : [];
-  const b = budget(height, info, pr, processDemand(processes, showProcesses), agentsDemand(processes), pulse !== undefined, traces.length);
+  const alerts = attention(processes?.ok ? processes.data.list : [], pr?.ok ? pr.data : undefined);
+  const summary = recap ? recapLines(recap) : [];
+  const notices = noticeBudget(height, info, pr, alerts.length, summary.length);
+  const b = budget(height - notices.rows, info, pr, processDemand(processes, showProcesses), agentsDemand(processes), pulse !== undefined, traces.length);
   const current = info?.worktrees.ok ? info.worktrees.data.find((w) => w.current)?.path : undefined;
   return (
     <Box flexDirection="column" paddingX={1} width={width} height={height}>
@@ -770,12 +834,24 @@ export function Panel({ info, pr, selected, width, height, refreshing, prLoading
         </Box>
       ) : info ? (
         <Box flexDirection="column" flexGrow={1} overflow="hidden">
+          {notices.rows > 0 && (
+            <Box flexDirection="column" flexShrink={0} marginBottom={notices.gap ? 1 : 0}>
+              {alerts.slice(0, notices.alerts).map((message, index) => (
+                <Text key={index} color={COLOR.warn} wrap="truncate">
+                  {index === 0 ? <Text bold>ATTENTION {alerts.length} </Text> : '  '}{message}
+                </Text>
+              ))}
+              {recap && notices.recap === 'full' && <Heading title="SINCE YOU LEFT" extra={`${ago(recap.hiddenMs)} · esc dismiss`} />}
+              {recap && notices.recap === 'full' && summary.map((line) => <Text key={line} wrap="truncate">{line}</Text>)}
+              {recap && notices.recap === 'line' && <Heading title="SINCE YOU LEFT" extra={[ago(recap.hiddenMs), ...summary].join(' · ')} />}
+            </Box>
+          )}
           <Files info={info} selected={selected} limit={b.files} />
-          <Box marginTop={1}>
+          <Box marginTop={notices.tight ? 0 : 1}>
             <Commits info={info} limit={b.commits} now={now} />
           </Box>
           <Box marginTop={1}>
-            <Pr pr={pr} failingLimit={b.failing} />
+            <Pr pr={pr} head={info.status.ok ? info.status.data.head : undefined} failingLimit={b.failing} />
           </Box>
           <Box marginTop={1}>
             <Worktrees info={info} limit={b.worktrees} processes={processes} showProcesses={showProcesses} processRows={b.processes} noteRows={b.processNotes} now={now} />

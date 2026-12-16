@@ -19,7 +19,8 @@ process.env.GIT_CEILING_DIRECTORIES = TMP;
 delete process.env.GIT_DIR;
 delete process.env.GIT_WORK_TREE;
 
-// Agent activity is read from Claude Code's config dir and rex-info's state dir: never the developer's own.
+// Keep agent activity isolated from the developer's own session files.
+process.env.CODEX_HOME = realpathSync.native(mkdtempSync(join(TMP, 'rex-info-codex-')));
 process.env.CLAUDE_CONFIG_DIR = realpathSync.native(mkdtempSync(join(TMP, 'rex-info-claude-')));
 process.env.REX_INFO_STATE_DIR = realpathSync.native(mkdtempSync(join(TMP, 'rex-info-state-')));
 

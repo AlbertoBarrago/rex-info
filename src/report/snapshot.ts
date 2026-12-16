@@ -53,7 +53,7 @@ export async function processesSnapshot(info: GitInfo, runner: Runner = execRunn
     const procs = await readProcesses(info.worktrees.data, runner);
     if (!procs.ok) return procs;
     // Each agent's activity carries its own errors: a broken session file never fails the section.
-    return { ok: true, data: { ...procs.data, list: await withActivity(procs.data.list, activity) } };
+    return { ok: true, data: { ...procs.data, list: await withActivity(procs.data.list, { runner, ...activity }) } };
   } catch (e) {
     return { ok: false, error: { kind: 'other', message: (e as Error).message } };
   }

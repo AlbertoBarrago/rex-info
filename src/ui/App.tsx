@@ -5,14 +5,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { execRunner, type Runner } from '../core/exec.js';
 import { rankPaths } from '../open/fuzzy.js';
 import { readProjectFiles } from '../repo/git.js';
-import { openerCandidates, openFile, validateTarget } from '../open/open.js';
+import { openerCandidates, openFile, openPullRequest, validateTarget } from '../open/open.js';
 import { readSavedOpener, saveOpener } from '../open/openerStore.js';
 import { gitSnapshot, prSnapshot, processesSnapshot, type GitInfo } from '../report/snapshot.js';
 import { stepsDir } from '../agents/steps.js';
 import type { ChangedFile, PrError, Processes, ProcessesError, PullRequest, Section } from '../core/types.js';
+import { diffRecap, isEmptyRecap, watchPlacement, type Recap, type RecapSnapshot } from './recap.js';
+import { Diff } from './Diff.js';
 import { Finder } from './Finder.js';
 import { finderKey, type FinderState } from './finderModel.js';
-import { moveSelection, resolveSelection } from './model.js';
+import { focusLimit, moveSelection, resolveSelection, type Focus } from './model.js';
 import { Panel, type Status } from './Panel.js';
 import { watchRepo, watchSteps } from './watch.js';
 
@@ -62,6 +64,8 @@ const NO_KEY: Key = {
   numLock: false,
 };
 
+const FOCUS_KEYS = new Map<string, Focus['section']>([['a', 'agents'], ['w', 'worktrees'], ['f', 'files'], ['c', 'commits']]);
+
 /** Identifies the repository and branch (or detached sha) a PR belongs to. */
 function branchKeyOf(info: GitInfo): string {
   const root = info.repo.ok ? info.repo.data.root : '';
@@ -86,6 +90,8 @@ function initialOpeners(): { openers: ReturnType<typeof openerCandidates>; warni
 export type ProcessesReader = (info: GitInfo, runner: Runner) => Promise<Section<Processes, ProcessesError>>;
 
 export interface AppProps {
+  /** The panel's own Rex block, to notice when it is hidden and shown. Absent outside Rex: no recap. */
+  block?: string;
   dir: string;
   /** Replaces git, gh, ps and lsof in tests; the panel itself always uses the real one. */
   runner?: Runner;
@@ -95,12 +101,14 @@ export interface AppProps {
   stepsDir?: string;
 }
 
-export function App({ dir, runner = execRunner, readProcesses = processesSnapshot, stepsDir: stepsOverride }: AppProps) {
+export function App({ dir, block, runner = execRunner, readProcesses = processesSnapshot, stepsDir: stepsOverride }: AppProps) {
   const { exit, suspendTerminal } = useApp();
   const { columns: width, rows: height } = useWindowSize();
   const [git, setGit] = useState<GitInfo | undefined>();
   /** The PR with the branch it was fetched for: shown only while that is still the branch on screen. */
   const [pr, setPr] = useState<{ branch: string; section: Section<PullRequest, PrError> } | undefined>();
+  const [diff, setDiff] = useState<{ root: string; file: ChangedFile }>();
+  const [focus, setFocus] = useState<Focus>();
   const [selected, setSelected] = useState<string | undefined>();
   const [refreshing, setRefreshing] = useState(false);
   const [prLoading, setPrLoading] = useState(false);
@@ -296,6 +304,58 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
     if (worktreesKey !== undefined) void refreshProcs();
   }, [worktreesKey, refreshProcs]);
 
+  const visiblePr = pr && pr.branch === branchKey ? pr.section : undefined;
+  const known = useRef<Omit<RecapSnapshot, 'at'>>({ git, pr: visiblePr, processes: procs });
+  const [recap, setRecap] = useState<Recap>();
+  /**
+   * Set once the refresh that follows a show is over: the snapshot taken at hide, when the panel came back, and
+   * git as first read then. The forge can take seconds more, and what changes meanwhile did not happen while away.
+   */
+  const [returned, setReturned] = useState<{ before: RecapSnapshot; shownAt: number; git: RecapSnapshot['git'] }>();
+  useEffect(() => {
+    known.current = { git, pr: visiblePr, processes: procs };
+  }, [git, visiblePr, procs]);
+
+  useEffect(() => {
+    let hidden: RecapSnapshot | undefined;
+    const watcher = watchPlacement({
+      block,
+      run: runner,
+      onHide() {
+        hidden = { ...known.current, at: Date.now() };
+        setReturned(undefined);
+        setRecap(undefined);
+      },
+      onShow() {
+        const before = hidden;
+        if (!before) return;
+        const shownAt = Date.now();
+        void refreshGit().then(async () => {
+          if (hidden !== before) return;
+          const git = latestGit.current;
+          await Promise.all([refreshPr(), refreshProcs()]);
+          if (hidden === before) setReturned({ before, shownAt, git });
+        });
+      },
+      onError: (message) => setStatus({ text: `recap: ${message}`, tone: 'warn' }),
+    });
+    return () => {
+      hidden = undefined;
+      watcher.close();
+    };
+  }, [block, runner, refreshGit, refreshPr, refreshProcs, setStatus]);
+
+  // Read after React commits the refresh results, including a possible branch switch.
+  useEffect(() => {
+    if (!returned || prLoading || refreshing) return;
+    // A branch switched after the show brings its own PR: not the one to compare.
+    const sameBranch = known.current.git && returned.git && branchKeyOf(known.current.git) === branchKeyOf(returned.git);
+    const pr = sameBranch ? known.current.pr : undefined;
+    const changes = diffRecap(returned.before, { ...known.current, git: returned.git, pr, at: returned.shownAt });
+    setRecap(isEmptyRecap(changes) ? undefined : changes);
+    setReturned(undefined);
+  }, [returned, prLoading, refreshing]);
+
   const files: ChangedFile[] = git?.status.ok ? git.status.data.files : [];
   const cursor = resolveSelection(files, selected);
   const current = cursor === undefined ? undefined : files[cursor];
@@ -369,11 +429,34 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
    * selection is threaded through instead of read from state, so a batch of
    * keys (`jj`, `j` then enter) sees each move before the next key.
    */
-  const onKey = (input: string, key: Key, sel: string | undefined): string | undefined => {
+  const onKey = (input: string, key: Key, sel: string | undefined, batch: { view?: Focus; left?: boolean }): string | undefined => {
+    const view = batch.view;
+    const section = FOCUS_KEYS.get(input);
     if (input === 'q' || (key.ctrl && input === 'c')) exit();
-    else if (key.downArrow || input === 'j') return moveSelection(files, sel, 1);
-    else if (key.upArrow || input === 'k') return moveSelection(files, sel, -1);
-    else if (input === 'r') {
+    else if (key.escape) {
+      if (!view) setRecap(undefined);
+      batch.view = undefined;
+    } else if (!key.ctrl && !key.meta && section && repo) {
+      batch.view = { section, offset: 0 };
+      setStatus(undefined);
+    } else if (key.downArrow || key.upArrow || input === 'j' || input === 'k') {
+      const delta = key.downArrow || input === 'j' ? 1 : -1;
+      if (!view || view.section === 'files') return moveSelection(files, sel, delta);
+      const max = focusLimit(view.section, height, git, procs, showProcs);
+      const start = Math.min(max, view.offset);
+      batch.view = { ...view, offset: Math.max(0, Math.min(max, start + delta)) };
+    } else if (input === 'd' && !key.ctrl && !key.meta && repo && (!view || view.section === 'files')) {
+      const index = resolveSelection(files, sel);
+      if (index !== undefined) {
+        setDiff({ root: repo.root, file: files[index]! });
+        batch.left = true;
+      } else setStatus({ text: 'no changed file selected', tone: 'warn' });
+    } else if (input === 'b' && !key.ctrl && !key.meta) {
+      if (!visiblePr?.ok || !repo) setStatus({ text: 'no PR or MR available', tone: 'warn' });
+      else void openPullRequest(visiblePr.data.url, repo.root, runner).catch((e: Error) => {
+        if (alive.current) setStatus({ text: e.message, tone: 'error' });
+      });
+    } else if (input === 'r') {
       setStatus(undefined);
       void refreshGit().then(() => {
         void refreshPr();
@@ -395,7 +478,7 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
             if (alive.current) setStatus({ text: `opens with ${chosen.label}, not saved: ${e.message}`, tone: 'warn' });
           });
       }
-    } else if (key.return && repo) {
+    } else if (key.return && repo && (!view || view.section === 'files')) {
       const at = resolveSelection(files, sel);
       if (at !== undefined) void open(files[at]!.path, repo.root);
     }
@@ -403,18 +486,28 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
   };
 
   useInput((input, key) => {
+    if (diff) return;
     if (finder) return onFinderKey(input, key);
+    const batch: { view?: Focus; left?: boolean } = { view: focus };
     let sel = selected;
     // Key repeat and `rex send jjj` deliver several characters at once: replay them one by one.
     // A carriage return in the batch (`rex send "j\r"`) is replayed as enter.
-    if (input.length > 1 && !key.ctrl && !key.meta && /^[jkrpoq\r]+$/.test(input)) {
-      for (const ch of input) sel = onKey(ch === '\r' ? '' : ch, ch === '\r' ? { ...NO_KEY, return: true } : NO_KEY, sel);
+    if (input.length > 1 && !key.ctrl && !key.meta && /^[jkrpoqawfcbd\r]+$/.test(input)) {
+      for (const ch of input) {
+        sel = onKey(ch === '\r' ? '' : ch, ch === '\r' ? { ...NO_KEY, return: true } : NO_KEY, sel, batch);
+        // The diff took the screen: the keys after `d` were not meant for the panel.
+        if (batch.left) break;
+      }
     } else {
-      sel = onKey(input, key, sel);
+      sel = onKey(input, key, sel, batch);
     }
+    if (batch.view !== focus) setFocus(batch.view);
     if (sel !== selected) setSelected(sel);
   });
 
+  if (diff) {
+    return <Diff dir={diff.root} file={diff.file} width={width} height={height} runner={runner} onClose={() => setDiff(undefined)} />;
+  }
   if (finder) {
     return <Finder state={finder} results={ranked} total={ranked.length} opener={opener?.label} width={width} height={height} status={status} />;
   }
@@ -423,7 +516,9 @@ export function App({ dir, runner = execRunner, readProcesses = processesSnapsho
     <Panel
       info={git}
       // Another branch's PR is never shown, not even for the one frame before a refetch starts: "loading" instead.
-      pr={pr && pr.branch === branchKey ? pr.section : undefined}
+      pr={visiblePr}
+      focus={focus}
+      recap={recap}
       selected={current?.path}
       width={width}
       height={height}

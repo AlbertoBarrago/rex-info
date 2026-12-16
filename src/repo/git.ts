@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { execRunner, type ExecResult, type Runner } from '../core/exec.js';
 import type { ChangedFile, ChangeKind, Commit, Commits, GitOperation, GitStatus, RepoPaths, Worktree } from '../core/types.js';
@@ -465,4 +465,43 @@ export async function readProjectFiles(root: string, runner: Runner = execRunner
   const paths = [...seen];
   const truncated = paths.length > max;
   return { paths: truncated ? paths.slice(0, max) : paths, truncated };
+}
+
+/** A bigger untracked file is not read at all: git's output would overflow the runner's buffer. */
+const MAX_PREVIEW_FILE = 16 * 1024 * 1024;
+
+/** Preview a snapshot of the two sides independently, even when they cancel out against HEAD. */
+export async function readDiff(root: string, file: ChangedFile, runner: Runner = execRunner): Promise<string[]> {
+  const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--patch'];
+  // A file named `*` is that file, not a pattern.
+  const literal = (path: string): string => `:(top,literal)${path}`;
+  const lines: string[] = [];
+  const append = (label: string, text: string) => {
+    if (!text) return;
+    const prefix = text.slice(0, 256 * 1024);
+    const rows = prefix.replace(/\n$/, '').split('\n', 4001);
+    lines.push(label, ...rows.slice(0, 4000));
+    if (prefix.length < text.length || rows.length > 4000) lines.push('… preview truncated');
+  };
+  if (file.kind === 'untracked') {
+    if (file.path.endsWith('/')) return ['Untracked directory'];
+    // --no-index accepts arbitrary paths. Reject links and special files before passing it a path.
+    const path = join(root, file.path);
+    // Compared in one Unicode form: git on macOS reports names composed, the disk may hold them decomposed.
+    if (!path.startsWith(root + '/') || realpathSync.native(path).normalize() !== path.normalize() || !lstatSync(path).isFile()) {
+      return ['Cannot preview this untracked path'];
+    }
+    if (lstatSync(path).size > MAX_PREVIEW_FILE) return ['File too large to preview'];
+    const result = await git(runner, root, [...args, '--no-index', '--', '/dev/null', './' + file.path]);
+    // --no-index implies --exit-code: 1 means different.
+    if (result.code !== 0 && result.code !== 1) throw new Error(firstLine(result.stderr) || 'git diff failed');
+    append('UNTRACKED', result.stdout);
+  } else {
+    if (file.staged) {
+      const paths = (file.origPath && file.kind === 'renamed' ? [file.origPath, file.path] : [file.path]).map(literal);
+      append('STAGED', await gitOut(runner, root, [...args, '--cached', '--', ...paths]));
+    }
+    if (file.unstaged) append('UNSTAGED', await gitOut(runner, root, [...args, '--', literal(file.path)]));
+  }
+  return lines.length ? lines : ['No changes to preview'];
 }

@@ -15,6 +15,26 @@ export function resolveSelection(files: readonly ChangedFile[], selected: string
   return at === -1 ? 0 : at;
 }
 
+export interface Focus {
+  section: 'files' | 'commits' | 'worktrees' | 'agents';
+  offset: number;
+}
+
+/** One heading and one key bar stay fixed. Files use the path cursor instead of a scroll offset. */
+export function focusLimit(section: Focus['section'], height: number, info: GitInfo | undefined, processes: Section<Processes, ProcessesError> | undefined, showProcesses: boolean): number {
+  const available = Math.max(1, height - 2);
+  if (section === 'agents') return Math.max(0, agentsDemand(processes) - available);
+  if (section === 'commits' && info?.commits.ok) {
+    const { commits, truncated } = info.commits.data;
+    return Math.max(0, commits.length - Math.max(1, available - Number(truncated)));
+  }
+  if (section === 'worktrees' && info?.worktrees.ok) {
+    const { rows, notes } = processDemand(processes, showProcesses);
+    return Math.max(0, info.worktrees.data.length + rows + notes - available);
+  }
+  return 0;
+}
+
 /** The path the cursor lands on after moving by `delta`, stopping at both ends. */
 export function moveSelection(files: readonly ChangedFile[], selected: string | undefined, delta: number): string | undefined {
   const current = resolveSelection(files, selected);
@@ -85,6 +105,51 @@ export function processDemand(procs: Section<Processes, ProcessesError> | undefi
   return { rows: list.length, notes: partial || list.length === 0 ? 1 : 0 };
 }
 
+/** The rows outside the two lists: the fixed ones, the PR block with its failing checks, the worktrees, a counts warning. */
+function rowsOutsideLists(info: GitInfo | undefined, pr: Section<PullRequest, PrError> | undefined): number {
+  // The PR block is 2 rows when there is one (title, state), 1 otherwise; worktrees 1 when there is an error.
+  const prRows = pr?.ok ? 2 + Math.min(pr.data.checks.failing.length, MAX_FAILING) : 1;
+  const worktrees = info?.worktrees.ok ? Math.min(info.worktrees.data.length, MAX_WORKTREES) : 1;
+  const warning = info?.status.ok && info.status.data.countsError ? 1 : 0;
+  return FIXED_ROWS + prRows + worktrees + warning;
+}
+
+/** ATTENTION lines shown at once; the count beside the title tells the rest. */
+export const MAX_ALERTS = 3;
+
+/** What the rows above CHANGES hold. `rows` is what they take from the sections, the gap below included. */
+export interface NoticeBudget {
+  alerts: number;
+  /** `full`: a heading and one row per line. `line`: everything on one row. */
+  recap: 'full' | 'line' | 'none';
+  gap: boolean;
+  rows: number;
+  /** The sections fill the pane exactly: the one notice row comes out of the empty row above the commits. */
+  tight?: true;
+}
+
+/**
+ * Places the alerts and the "since you left" recap in the rows the lists do
+ * not need for their minimum, so a short pane never draws text over text.
+ * One notice row is always given, and the first alert takes it: it is the
+ * only line that asks the user to act. Then the recap, whole if it fits,
+ * then the other alerts.
+ */
+export function noticeBudget(height: number, info: GitInfo | undefined, pr: Section<PullRequest, PrError> | undefined, alertCount: number, recapLines: number): NoticeBudget {
+  if (alertCount + recapLines === 0) return { alerts: 0, recap: 'none', gap: false, rows: 0 };
+  const commits = info?.commits.ok ? Math.min(info.commits.data.commits.length, 2) : 0;
+  const spare = height - rowsOutsideLists(info, pr) - MIN_FILE_ROWS - Math.max(1, commits);
+  const room = Math.max(1, spare);
+  let alerts = Math.min(alertCount, 1);
+  const left = room - alerts;
+  const recap = recapLines === 0 || left < 1 ? 'none' : left >= recapLines + 1 ? 'full' : 'line';
+  const recapRows = recap === 'full' ? recapLines + 1 : recap === 'line' ? 1 : 0;
+  alerts += Math.min(Math.min(alertCount, MAX_ALERTS) - alerts, left - recapRows);
+  const used = alerts + recapRows;
+  const gap = room > used;
+  return { alerts, recap, gap, rows: used + Number(gap), ...(spare < 1 ? { tight: true as const } : {}) };
+}
+
 /**
  * Splits the pane's height between the sections. The PR and worktrees take
  * the few rows they need first; the changed files (the only list you act
@@ -105,22 +170,20 @@ export function budget(
   const commits = info?.commits.ok ? info.commits.data.commits.length : 0;
   const worktrees = info?.worktrees.ok ? info.worktrees.data.length : 0;
   const failingCount = pr?.ok ? pr.data.checks.failing.length : 0;
-  // The PR block is 2 rows when there is one (title, state), 1 otherwise; worktrees 1 when there is an error.
-  const prRows = pr?.ok ? 2 : 1;
   const failing = Math.min(failingCount, MAX_FAILING);
   const wt = info?.worktrees.ok ? Math.min(worktrees, MAX_WORKTREES) : 1;
-  const warning = info?.status.ok && info.status.data.countsError ? 1 : 0;
-  const before = Math.max(0, height - FIXED_ROWS - prRows - failing - wt - warning);
+  const before = Math.max(0, height - rowsOutsideLists(info, pr));
   // Process rows come out of what the lists would get, but leave the files their minimum and the commits
   // two rows (one commit and its "more" line), so neither list is squeezed past what it can draw.
-  const spare = Math.max(0, before - MIN_FILE_ROWS - Math.min(commits, 2));
+  // An empty commit list still draws a line.
+  const spare = Math.max(0, before - MIN_FILE_ROWS - Math.max(1, Math.min(commits, 2)));
   const processNotes = Math.min(procs.notes, spare);
   const processes = Math.min(procs.rows, MAX_PROCESS_ROWS, spare - processNotes);
   // The agents section shows only with room for its heading, its gap and at least one row.
   const agentSpare = spare - processNotes - processes - AGENT_CHROME_ROWS;
   const reserved = agentDemand > 0 && agentSpare >= 1 ? Math.min(agentDemand, MIN_AGENT_ROWS, agentSpare) : 0;
   const free = before - processNotes - processes - (reserved > 0 ? reserved + AGENT_CHROME_ROWS : 0);
-  const commitShare = Math.min(commits, MAX_COMMITS, Math.max(2, Math.floor(free * 0.35)));
+  const commitShare = Math.max(1, Math.min(commits, MAX_COMMITS, Math.max(2, Math.floor(free * 0.35))));
   // Files first, but never below 3 rows; commits take whatever the files leave.
   const fileRows = Math.min(Math.max(files, 1), Math.max(MIN_FILE_ROWS, free - commitShare));
   const commitRows = Math.min(commits, MAX_COMMITS, Math.max(1, free - fileRows));

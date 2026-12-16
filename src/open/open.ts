@@ -1,6 +1,18 @@
+import type { Runner } from '../core/exec.js';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, realpathSync, statSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join, relative, sep } from 'node:path';
+
+/** Only a web URL from the forge may reach the system opener. */
+export async function openPullRequest(url: string, cwd: string, runner: Runner): Promise<void> {
+  const parsed = URL.parse(url);
+  if (!parsed || !['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error('invalid PR or MR link');
+  }
+  const program = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const result = await runner(program, [parsed.href], { cwd });
+  if (result.code !== 0) throw new Error(result.error?.message || result.stderr.trim() || 'could not open browser');
+}
 
 /** Finds an executable in PATH without a shell. */
 export function which(name: string, path = process.env.PATH ?? ''): string | undefined {

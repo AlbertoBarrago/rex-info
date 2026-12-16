@@ -4,7 +4,7 @@ import type { CheckSummary, PrError, PullRequest, Section } from '../core/types.
 /** gh talks to the network: give it longer than git. */
 export const GH_TIMEOUT_MS = 20_000;
 
-export const PR_FIELDS = 'number,title,state,url,isDraft,statusCheckRollup,reviewDecision,mergeable';
+export const PR_FIELDS = 'number,title,state,url,isDraft,statusCheckRollup,reviewDecision,mergeable,headRefOid';
 
 /** gh must never wait for input or print update notices into our output. */
 function ghEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -48,6 +48,18 @@ const REVIEW: Record<string, NonNullable<PullRequest['review']>> = {
   REVIEW_REQUIRED: 'review-required',
 };
 
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
+/** Both forges can omit the source commit. Ignore invalid values and abbreviated IDs. */
+export function sourceHead(value: unknown): Pick<PullRequest, 'headSha'> {
+  return typeof value === 'string' && FULL_SHA.test(value) ? { headSha: value.toLowerCase() } : {};
+}
+
+/** A mismatch alone cannot distinguish local commits from a remote update or rebase. */
+export function prHeadMismatch(pr: PullRequest, localHead: string | undefined): boolean {
+  return pr.state === 'OPEN' && !!pr.headSha && !!localHead && FULL_SHA.test(localHead) && pr.headSha !== localHead.toLowerCase();
+}
+
 /** Turns `gh pr view --json` output into a PullRequest, or throws on unexpected JSON. */
 export function parsePr(json: string): PullRequest {
   const raw = JSON.parse(json) as Record<string, unknown>;
@@ -61,6 +73,7 @@ export function parsePr(json: string): PullRequest {
     state: String(raw.state ?? ''),
     url: String(raw.url ?? ''),
     isDraft: raw.isDraft === true,
+    ...sourceHead(raw.headRefOid),
     checks: summarizeChecks(raw.statusCheckRollup),
     ...(REVIEW[String(raw.reviewDecision)] ? { review: REVIEW[String(raw.reviewDecision)] } : {}),
     // MERGEABLE or CONFLICTING; UNKNOWN while GitHub computes it, which says nothing.

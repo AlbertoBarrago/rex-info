@@ -1,5 +1,5 @@
 import { Box, Text } from 'ink';
-import { safe } from '../report/format.js';
+import { oneLine, safe } from '../report/format.js';
 import type { FuzzyMatch } from '../open/fuzzy.js';
 import type { FinderState } from './finderModel.js';
 import { viewportStart } from './model.js';
@@ -84,7 +84,7 @@ export function Finder({ state, results, total, opener, width, height, status }:
       </Box>
       <Text wrap="truncate">
         {status ? (
-          <Text color={TONE[status.tone]}>{safe(status.text)}</Text>
+          <Text color={TONE[status.tone]}>{safe(oneLine(status.text))}</Text>
         ) : (
           <Text dimColor>
             <Text color={COLOR.accent}>↑↓</Text> move <Text color={COLOR.accent}>enter</Text> open <Text color={COLOR.accent}>esc</Text> close

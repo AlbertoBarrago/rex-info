@@ -1,7 +1,7 @@
 import type { Processes, ProcessesError, PulseEvent, RunningProcess, Section, Subagent } from '../core/types.js';
 
 /**
- * The pulse chart: Claude Code agents' tool calls drawn as a heart monitor's
+ * The pulse chart: agents' tool calls drawn as a heart monitor's
  * trace, one beat per call, newest on the right. Pure functions, so the
  * panel stays a function of its props and tests need no clock.
  */

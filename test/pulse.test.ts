@@ -7,7 +7,7 @@ import { createElement } from 'react';
 import { parseTranscript, projectDirName, PULSE_WINDOW_MS, readActivity, TRANSCRIPT_TAIL_BYTES } from '../src/agents/activity.js';
 import type { GitInfo } from '../src/report/snapshot.js';
 import type { AgentActivity, Processes, ProcessesError, RunningProcess, Section } from '../src/core/types.js';
-import { agentsDemand, budget, FIXED_ROWS } from '../src/ui/model.js';
+import { agentsDemand, budget, FIXED_ROWS, noticeBudget } from '../src/ui/model.js';
 import { Panel } from '../src/ui/Panel.js';
 import {
   AGENT_PULSE_ROWS,
@@ -81,6 +81,14 @@ describe('pulse: transcript', () => {
     const since = NOW - 60_000;
     assert.deepEqual(parseTranscript(call('a', NOW - 5000), { since }).pulse, { events: [{ id: 'a', at: NOW - 5000 }], earliest: NOW - 5000 });
     assert.deepEqual(parseTranscript('{"type":"x"}', { since }).pulse, { events: [], earliest: Number.POSITIVE_INFINITY });
+  });
+
+  it('shows an open question before the newer calls made beside it, until it is answered', () => {
+    const ask = rec({ type: 'assistant', timestamp: iso(NOW - 2000), message: { content: [{ type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: {} }] } });
+    const answer = rec({ type: 'user', timestamp: iso(NOW), message: { content: [{ type: 'tool_result', tool_use_id: 'q', content: 'yes' }] } });
+    assert.equal(parseTranscript([ask, call('b', NOW - 1000)].join('\n')).tool?.name, 'AskUserQuestion');
+    const after = parseTranscript([ask, call('b', NOW - 1000), answer].join('\n')).tool;
+    assert.deepEqual([after?.name, after?.running], ['Bash', true]);
   });
 
   it('leaves the pulse out without `since`, and skips subagent records in a session transcript', () => {
@@ -404,6 +412,23 @@ describe('pulse: per agent', () => {
       assert.equal(labels, b.pulse > 0 && layout.kind === 'each' ? layout.shown : 0, `labels at height ${h}`);
       assert.equal(lines.some((l) => l.includes('now ┤')), b.pulseAxis, `axis at height ${h}`);
       assert.match(lines.at(-1)!, /enter/, `key bar at height ${h}`);
+      if (b.pulseGaps) gapped++;
+    }
+    assert.ok(gapped > 0);
+  });
+
+  it('keeps every block label and the axis under the ATTENTION rows, at any height', () => {
+    const asking = withSubs({ ...a1, activity: { ...a1.activity!, tool: { name: 'AskUserQuestion', at: NOW, running: true } } }, [{ id: '1', running: true }]);
+    const list = [asking, a2];
+    let gapped = 0;
+    for (let h = 16; h <= 70; h++) {
+      const lines = render(list, history, h);
+      const notices = noticeBudget(h, layoutInfo(), undefined, 1, 0);
+      const b = budget(h - notices.rows, layoutInfo(), undefined, undefined, agentsDemand(procs(list)), true, splitPulse(history, list).length);
+      const layout = layoutPulse(3, b.pulse);
+      assert.ok(lines.some((l) => l.includes('ATTENTION 1 claude #301 · question pending')), `alert at height ${h}`);
+      assert.equal(lines.filter((l) => l.startsWith(' ♥ ') && !l.includes('PULSE')).length, b.pulse > 0 && layout.kind === 'each' ? layout.shown : 0, `labels at height ${h}`);
+      assert.equal(lines.some((l) => l.includes('now ┤')), b.pulseAxis, `axis at height ${h}`);
       if (b.pulseGaps) gapped++;
     }
     assert.ok(gapped > 0);

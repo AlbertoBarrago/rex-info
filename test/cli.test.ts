@@ -143,6 +143,14 @@ describe('text output', () => {
     assert.match(out, /line counts unavailable: bad object x/);
   });
 
+  it('warns about a different local HEAD alongside passing checks', async () => {
+    const info = await snapshot(repo({ 'a.txt': '1\n' }), { pr: false });
+    const data = { forge: 'github' as const, number: 4, title: 't', state: 'OPEN', url: 'u', isDraft: false, headSha: 'b'.repeat(40), checks: { pass: 1, fail: 0, pending: 0, failing: [] } };
+    const out = formatText({ ...info, pr: { ok: true, data } });
+    assert.match(out, /local HEAD differs from PR head/);
+    assert.match(out, /checks: 1 pass/);
+  });
+
   it('shows the operation in progress, the stash count, and where an open PR stands', async () => {
     const info = await snapshot(repo({ 'a.txt': '1\n' }), { pr: false });
     assert.ok(info.status.ok);

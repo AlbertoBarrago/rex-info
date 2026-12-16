@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { ExecResult, Runner } from '../src/core/exec.js';
-import { describePrError, parsePr, pickHeadPr, PR_FIELDS, readPr, summarizeChecks } from '../src/repo/pr.js';
+import { describePrError, parsePr, pickHeadPr, PR_FIELDS, prHeadMismatch, readPr, summarizeChecks } from '../src/repo/pr.js';
 import { ROOT } from './helpers.js';
 
 const fixture = (name: string): string => readFileSync(join(ROOT, 'test', 'fixtures', name), 'utf8');
@@ -22,6 +22,22 @@ function fake(result: ExecResult): Runner & { calls: Array<{ program: string; ar
 const failure = (stderr: string, code = 1): ExecResult => ({ code, stdout: '', stderr });
 
 describe('pull request', () => {
+  it('warns only when an open PR and the local checkout have distinct known revisions', () => {
+    assert.ok(PR_FIELDS.split(',').includes('headRefOid'));
+    const sha = 'a'.repeat(40);
+    const parse = (headRefOid: unknown) => parsePr(JSON.stringify({ number: 42, state: 'OPEN', headRefOid }));
+    const pr = parse(sha);
+    assert.equal(pr.headSha, sha);
+    assert.equal(prHeadMismatch(pr, sha), false);
+    assert.equal(prHeadMismatch(pr, sha.slice(0, -1) + 'b'), true);
+    assert.equal(prHeadMismatch(pr, undefined), false);
+    assert.equal(prHeadMismatch({ ...pr, state: 'MERGED' }, 'b'.repeat(40)), false);
+    for (const invalid of [undefined, null, 123, 'bad', 'x'.repeat(40)]) {
+      assert.equal(parse(invalid).headSha, undefined);
+      assert.equal(prHeadMismatch(parse(invalid), sha), false);
+    }
+  });
+
   it('reads the PR and sums its checks into pass, fail and pending', async () => {
     const runner = fake({ code: 0, stdout: fixture('pr-mixed-checks.json'), stderr: '' });
     const pr = await readPr('/repo', 'feat/x', runner);
