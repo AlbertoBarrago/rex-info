@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { isSettled, openCall } from './requests.js';
 import { basename, join } from 'node:path';
 import { execRunner, type ExecResult, type Runner } from '../core/exec.js';
 import { isMissing, readTailInfo } from '../core/files.js';
@@ -153,9 +154,32 @@ function patchFile(patch: unknown): string | undefined {
   return m ? basename(m[1]!.trim()) : undefined;
 }
 
+/** How much of an `exec` script is searched for its first call: the longest seen is 4.5 KB. */
+const MAX_SCRIPT_CHARS = 8 * 1024;
+
+/**
+ * What an `exec` script does: the first command it runs, else the first tool
+ * it calls. Codex writes its calls as JavaScript (`await
+ * tools.exec_command({cmd: "npm test"})`), read here by pattern, never run.
+ */
+function scriptDetail(source: string): string | undefined {
+  // The first call is near the start. The bound also keeps the pattern fast on a script built to slow it down.
+  const script = source.slice(0, MAX_SCRIPT_CHARS);
+  const cmd = /\btools\.exec_command\(\s*\{[^"'`]*?["']?\bcmd["']?\s*:\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`)/.exec(script);
+  const text = cmd?.[1] ?? cmd?.[2] ?? cmd?.[3];
+  if (text !== undefined) return firstLine(text.replace(/\\(?:\r?\n|[\s\S])/g, (e) => (e === '\\n' ? '\n' : e === '\\t' ? ' ' : e.slice(1))));
+  return /\btools\.(\w+)/.exec(script)?.[1];
+}
+
+/** The text of a `UserMessage` item: its text parts, one per line. */
+function messageText(item: Json | undefined): string | undefined {
+  if (item?.type !== 'UserMessage' || !Array.isArray(item.content)) return undefined;
+  return str(item.content.map((c) => str(obj(c)?.text)).filter((t) => t !== undefined).join('\n'));
+}
+
 /** A short hint of what a Codex tool call acts on. */
 export function codexToolDetail(name: string, input: Json | string | undefined): string | undefined {
-  if (typeof input === 'string') return name === 'apply_patch' ? patchFile(input) : undefined;
+  if (typeof input === 'string') return name === 'apply_patch' ? patchFile(input) : name === 'exec' ? scriptDetail(input) : undefined;
   if (input === undefined) return undefined;
   switch (name) {
     case 'shell':
@@ -234,6 +258,9 @@ export function parseRollout(text: string, { since }: { since?: number } = {}): 
       if (payload.type === 'user_message') {
         out.prompt ??= str(payload.message);
         pastTurnBoundary = true;
+      } else if (payload.type === 'item_completed') {
+        // Where newer versions write the prompt. Not a turn boundary: a message sent mid-turn leaves its calls open.
+        out.prompt ??= messageText(obj(payload.item));
       } else if (payload.type === 'task_started' || payload.type === 'task_complete' || payload.type === 'turn_aborted') {
         out.status ??= payload.type === 'task_started' ? 'busy' : 'idle';
         pastTurnBoundary = true;
@@ -260,10 +287,10 @@ export function parseRollout(text: string, { since }: { since?: number } = {}): 
         const tool: AgentTool = { name, ...(detail ? { detail } : {}), at: when, running: open && !pastTurnBoundary };
         if (since !== undefined && !pulseDone && !Number.isNaN(at) && at >= since) events.push({ id: callId ?? `${at}:${i}`, at });
         latest ??= tool;
-        if (tool.running) running ??= tool;
+        if (tool.running) running = openCall(running, tool);
       }
     }
-    const toolSettled = latest !== undefined && (running !== undefined || pastTurnBoundary);
+    const toolSettled = latest !== undefined && (pastTurnBoundary || isSettled(running));
     if (out.prompt !== undefined && out.status !== undefined && out.plan !== undefined && toolSettled && pulseDone) break;
   }
   const tool = running ?? latest;
@@ -305,11 +332,14 @@ export async function readCodexActivity(home: string, ids: readonly ProcessIdent
   const r = parseRollout(tail.text, { since: opts.since });
   // A whole rollout that starts after `since` is a session that did nothing before it: known, not missing.
   const known = tail.whole || r.pulse?.earliest === undefined ? opts.since : Math.min(opts.now, r.pulse.earliest);
+  // A long turn starts before the tail. Codex calls tools only inside a turn, so calls with no start or end
+  // after them belong to one still open.
+  const status = r.status ?? (!tail.whole && r.tool ? 'busy' : undefined);
   return {
-    ...(r.status ? { status: r.status } : {}),
+    ...(status ? { status } : {}),
     ...(r.prompt ? { prompt: r.prompt } : {}),
     // An idle session's last call is over, whatever the rollout says (an interrupted call never gets an output).
-    ...(r.tool ? { tool: r.status === 'idle' ? { ...r.tool, running: false } : r.tool } : {}),
+    ...(r.tool ? { tool: status === 'idle' ? { ...r.tool, running: false } : r.tool } : {}),
     ...(r.plan && r.plan.items.length > 0 ? { plan: r.plan } : {}),
     pulse: { since: known, events: r.pulse?.events ?? [] },
   };

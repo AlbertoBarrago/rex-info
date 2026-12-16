@@ -4,6 +4,7 @@ import { basename, join } from 'node:path';
 import { isMissing, readSmallFile, readTailInfo } from '../core/files.js';
 import type { Runner } from '../core/exec.js';
 import { codexHome, readCodexActivity } from './codex.js';
+import { isSettled, openCall } from './requests.js';
 import { parseLstart } from './procs.js';
 import { readStepsFile, stepsDir } from './steps.js';
 import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, RunningProcess, Step, Subagent } from '../core/types.js';
@@ -234,11 +235,11 @@ export function parseTranscript(text: string, { sidechain = false, since }: { si
           events.push({ id: typeof part.id === 'string' ? part.id : `${at}:${i}:${j}`, at });
         }
         latest ??= tool;
-        if (open && !turnStart) running ??= tool;
+        if (open && !turnStart) running = openCall(running, tool);
       }
     }
-    // Earlier records cannot change the tool once the turn's start (or a call still running) is behind.
-    const toolSettled = latest !== undefined && (running !== undefined || turnStart);
+    // Earlier records cannot change the tool once the turn's start (or an open request to the user) is behind.
+    const toolSettled = latest !== undefined && (turnStart || isSettled(running));
     if (out.title !== undefined && out.prompt !== undefined && out.todos !== undefined && toolSettled && pulseDone) break;
   }
   const tool = running ?? latest;

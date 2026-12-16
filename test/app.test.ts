@@ -324,4 +324,49 @@ describe('since you left', () => {
       app.unmount();
     }
   });
+
+  it('leaves out what changed after the panel came back, while the forge was still answering', async () => {
+    const dir = repo({ 'a.txt': 'a\n' });
+    let placement = 'placed';
+    let listings = 0;
+    let held = false;
+    let waiting = 0;
+    let release = (): void => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const { runner } = runnerFor({ main: 1 }, {
+      ghGate: async () => {
+        if (!held) return;
+        waiting++;
+        await gate;
+      },
+    });
+    const rex: Runner = async (program, args, opts) => {
+      if (args[1] !== 'block') return runner(program, args, opts);
+      listings++;
+      return { code: 0, stdout: JSON.stringify({ blocks: [{ block_id: 'block:panel', placement }] }), stderr: '' };
+    };
+    const t = terminal();
+    const app = render(createElement(App, { dir, block: 'block:panel', runner: rex, readProcesses: fakeProcesses().read }), {
+      stdin: t.stdin as never, stdout: t.stdout as never, debug: true, patchConsole: false, exitOnCtrlC: false,
+    });
+    const last = (): string => t.frames.at(-1) ?? '';
+    try {
+      await until(() => last().includes('pr of main'), 'the first PR');
+      placement = 'detached';
+      const seen = listings;
+      await until(() => listings >= seen + 2, 'the hide to be noticed');
+      git(dir, 'commit', '-q', '--allow-empty', '-m', 'made while hidden');
+      held = true;
+      placement = 'placed';
+      await until(() => waiting > 0, 'the PR read after the show');
+      git(dir, 'commit', '-q', '--allow-empty', '-m', 'made after the return');
+      await until(() => last().includes('made after the return'), 'the later commit on screen');
+      release();
+      await until(() => last().includes('SINCE YOU LEFT'), 'the recap');
+      assert.match(last(), /1 new commit\b/);
+    } finally {
+      release();
+      app.unmount();
+    }
+  });
 });

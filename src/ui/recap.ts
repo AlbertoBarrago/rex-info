@@ -85,7 +85,9 @@ function diffFiles(before: ChangedFile[], after: ChangedFile[]): Recap['files'] 
  * The commits above the old HEAD. When the old HEAD is not listed (a new
  * branch, a rebase, a list in range mode that starts after it), the commits
  * written since the panel was hidden: the listed ones alone do not tell old
- * from new, and calling a whole existing branch new would be wrong.
+ * from new, and calling a whole existing branch new would be wrong. Pass no
+ * `oldHead` after a branch switch: the new branch may have been ahead of it
+ * all along.
  */
 function newCommits(oldHead: string | undefined, hiddenAt: number, list: Commit[]): { commits: Commit[]; reachedOld: boolean } {
   const at = oldHead === undefined ? -1 : list.findIndex((c) => c.sha === oldHead);
@@ -149,6 +151,10 @@ function diffChecks(before: PullRequest | undefined, after: PullRequest): RecapC
   return { forge: after.forge, number: after.number, ...(a ? { before: a } : {}), after: b, newlyFailing };
 }
 
+function switched({ a, b }: { a: { branch?: string }; b: { branch?: string } }): boolean {
+  return a.branch !== b.branch;
+}
+
 /** Compares what the panel knew when it was hidden with what it knows now. Pure. */
 export function diffRecap(before: RecapSnapshot, after: RecapSnapshot): Recap {
   const recap: Recap = {
@@ -163,12 +169,12 @@ export function diffRecap(before: RecapSnapshot, after: RecapSnapshot): Recap {
   const status = pair(before.git?.status, after.git?.status);
   if (typeof status === 'object') {
     recap.files = diffFiles(status.a.files, status.b.files);
-    if (status.a.branch !== status.b.branch) recap.branch = { from: status.a.branch, to: status.b.branch };
+    if (switched(status)) recap.branch = { from: status.a.branch, to: status.b.branch };
     if (status.a.head !== status.b.head) {
       // Only the list read now is needed: the old one adds nothing to the old HEAD.
       const commits = after.git?.commits;
       if (commits?.ok) {
-        const found = newCommits(status.a.head, before.at, commits.data.commits);
+        const found = newCommits(switched(status) ? undefined : status.a.head, before.at, commits.data.commits);
         recap.commits = found.commits;
         recap.moreCommits = commits.data.truncated && !found.reachedOld;
       } else recap.unknown.push('commits');
@@ -183,6 +189,8 @@ export function diffRecap(before: RecapSnapshot, after: RecapSnapshot): Recap {
   } else if (processes === 'missing') recap.unknown.push('steps');
 
   const was = before.pr;
+  // Another branch's PR has checks of its own: they did not move, the branch did.
+  if (typeof status === 'object' && switched(status)) return recap;
   if (after.pr?.ok) {
     const pr = after.pr.data;
     // "No PR yet" is an answer; any other failure, or a PR never read, is not.

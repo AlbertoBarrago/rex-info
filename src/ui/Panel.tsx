@@ -752,7 +752,7 @@ function KeyBar({ status, columns }: { status: Status | undefined; columns: numb
   return (
     <Text wrap="truncate">
       {status ? (
-        <Text color={TONE[status.tone]}>{safe(status.text)}</Text>
+        <Text color={TONE[status.tone]}>{safe(oneLine(status.text))}</Text>
       ) : (
         <Text dimColor>
           {hints.map((h, i) => (
@@ -847,7 +847,7 @@ export function Panel({ info, pr, focus, recap, selected, width, height, refresh
             </Box>
           )}
           <Files info={info} selected={selected} limit={b.files} />
-          <Box marginTop={1}>
+          <Box marginTop={notices.tight ? 0 : 1}>
             <Commits info={info} limit={b.commits} now={now} />
           </Box>
           <Box marginTop={1}>

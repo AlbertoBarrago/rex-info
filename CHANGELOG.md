@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The Rex action adds the directory of the `rex` program to the panel's `PATH` on macOS, for SINCE YOU LEFT. Copy `rex-info.lua` again and reload.
 
+### Fixed
+
+- Headings are no longer overwritten when the branch has no commits of its own: the line the empty list draws is now counted. It showed with many changed files or in a short pane.
+
 ## [0.8.1] - 2026-12-16
 
 Subagents' hearts beat in full, with room to breathe.

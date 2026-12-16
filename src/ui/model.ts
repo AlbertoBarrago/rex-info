@@ -124,6 +124,8 @@ export interface NoticeBudget {
   recap: 'full' | 'line' | 'none';
   gap: boolean;
   rows: number;
+  /** The sections fill the pane exactly: the one notice row comes out of the empty row above the commits. */
+  tight?: true;
 }
 
 /**
@@ -136,7 +138,8 @@ export interface NoticeBudget {
 export function noticeBudget(height: number, info: GitInfo | undefined, pr: Section<PullRequest, PrError> | undefined, alertCount: number, recapLines: number): NoticeBudget {
   if (alertCount + recapLines === 0) return { alerts: 0, recap: 'none', gap: false, rows: 0 };
   const commits = info?.commits.ok ? Math.min(info.commits.data.commits.length, 2) : 0;
-  const room = Math.max(1, height - rowsOutsideLists(info, pr) - MIN_FILE_ROWS - Math.max(1, commits));
+  const spare = height - rowsOutsideLists(info, pr) - MIN_FILE_ROWS - Math.max(1, commits);
+  const room = Math.max(1, spare);
   let alerts = Math.min(alertCount, 1);
   const left = room - alerts;
   const recap = recapLines === 0 || left < 1 ? 'none' : left >= recapLines + 1 ? 'full' : 'line';
@@ -144,7 +147,7 @@ export function noticeBudget(height: number, info: GitInfo | undefined, pr: Sect
   alerts += Math.min(Math.min(alertCount, MAX_ALERTS) - alerts, left - recapRows);
   const used = alerts + recapRows;
   const gap = room > used;
-  return { alerts, recap, gap, rows: used + Number(gap) };
+  return { alerts, recap, gap, rows: used + Number(gap), ...(spare < 1 ? { tight: true as const } : {}) };
 }
 
 /**
@@ -172,14 +175,15 @@ export function budget(
   const before = Math.max(0, height - rowsOutsideLists(info, pr));
   // Process rows come out of what the lists would get, but leave the files their minimum and the commits
   // two rows (one commit and its "more" line), so neither list is squeezed past what it can draw.
-  const spare = Math.max(0, before - MIN_FILE_ROWS - Math.min(commits, 2));
+  // An empty commit list still draws a line.
+  const spare = Math.max(0, before - MIN_FILE_ROWS - Math.max(1, Math.min(commits, 2)));
   const processNotes = Math.min(procs.notes, spare);
   const processes = Math.min(procs.rows, MAX_PROCESS_ROWS, spare - processNotes);
   // The agents section shows only with room for its heading, its gap and at least one row.
   const agentSpare = spare - processNotes - processes - AGENT_CHROME_ROWS;
   const reserved = agentDemand > 0 && agentSpare >= 1 ? Math.min(agentDemand, MIN_AGENT_ROWS, agentSpare) : 0;
   const free = before - processNotes - processes - (reserved > 0 ? reserved + AGENT_CHROME_ROWS : 0);
-  const commitShare = Math.min(commits, MAX_COMMITS, Math.max(2, Math.floor(free * 0.35)));
+  const commitShare = Math.max(1, Math.min(commits, MAX_COMMITS, Math.max(2, Math.floor(free * 0.35))));
   // Files first, but never below 3 rows; commits take whatever the files leave.
   const fileRows = Math.min(Math.max(files, 1), Math.max(MIN_FILE_ROWS, free - commitShare));
   const commitRows = Math.min(commits, MAX_COMMITS, Math.max(1, free - fileRows));

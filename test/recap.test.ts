@@ -72,6 +72,16 @@ describe('diffRecap', () => {
     assert.deepEqual(r.branch, { from: 'main', to: 'feat' });
   });
 
+  it('does not call new what a branch switched to already held', () => {
+    const before = snap({ pr: pull({ pass: 1 }) });
+    const commits = [made('c', SECOND - 50), made('b', SECOND - 60), made('a', SECOND - 100)];
+    const r = diffRecap(before, later({ git: gitInfo({ branch: 'ahead', head: 'c', commits }), pr: pull({ pass: 5 }, { number: 9 }) }));
+    assert.deepEqual(r.commits, []);
+    assert.equal(r.checks, undefined);
+    assert.deepEqual(r.branch, { from: 'main', to: 'ahead' });
+    assert.deepEqual(r.unknown, []);
+  });
+
   it('says when more new commits may exist than were listed', () => {
     const r = diffRecap(snap(), later({ git: gitInfo({ head: 'z', commits: [made('z'), made('y')], truncated: true }) }));
     assert.equal(r.moreCommits, true);

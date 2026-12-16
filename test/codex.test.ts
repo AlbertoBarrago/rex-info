@@ -218,3 +218,52 @@ describe('codex agent activity', () => {
     assert.equal(await readActivity(codex(300), { codexHome: home, runner: f.runner, stepsDir: tempDir(), now: () => NOW }), undefined);
   });
 });
+
+describe('codex: the records current versions write', () => {
+  const user = (...text: string[]) => event('item_completed', { item: { type: 'UserMessage', id: 'u', content: text.map((t) => ({ type: 'text', text: t, text_elements: [] })) } });
+  const exec = (id: string, input: string, ts?: string) => line('response_item', { type: 'custom_tool_call', name: 'exec', input, call_id: id }, ts);
+
+  it('reads the prompt from a UserMessage item, and the command from an exec script', () => {
+    const r = parseRollout([event('task_started'), user('fix the parser', 'and its tests'), exec('c1', 'const r = await tools.exec_command({cmd:"npm test -- \\"a b\\"\\nls",workdir:"/w"}); text(r.output)')].join('\n'));
+    assert.equal(r.status, 'busy');
+    assert.equal(r.prompt, 'fix the parser\nand its tests');
+    assert.deepEqual([r.tool?.name, r.tool?.detail, r.tool?.running], ['exec', 'npm test -- "a b"', true]);
+  });
+
+  it('names what an exec script runs, or the tool it calls', () => {
+    assert.equal(codexToolDetail('exec', "await tools.exec_command({ 'cmd': 'git status' })"), 'git status');
+    assert.equal(codexToolDetail('exec', 'await Promise.all([tools.exec_command({cmd:`ls -a`}),tools.exec_command({cmd:"pwd"})])'), 'ls -a');
+    assert.equal(codexToolDetail('exec', 'await tools.web__run({find:[{pattern:"cmd"}]})'), 'web__run');
+    assert.equal(codexToolDetail('exec', 'text("hi")'), undefined);
+    const started = Date.now();
+    codexToolDetail('exec', 'tools.exec_command({'.repeat(13_000));
+    assert.ok(Date.now() - started < 500, 'a hostile script must not stall the panel');
+  });
+
+  it('keeps a call open through a message sent in the middle of the turn', () => {
+    const r = parseRollout([event('task_started'), exec('c1', 'await tools.exec_command({cmd:"sleep 9"})'), user('hurry up')].join('\n'));
+    assert.equal(r.tool?.running, true);
+    assert.equal(r.prompt, 'hurry up');
+  });
+
+  it('shows the question an agent waits on, not the command it runs beside it', () => {
+    const r = parseRollout([event('task_started'), call('q', 'request_user_input', {}), exec('c1', 'await tools.exec_command({cmd:"npm test"})')].join('\n'));
+    assert.equal(r.tool?.name, 'request_user_input');
+  });
+
+  it('is busy when the turn began before the tail, and says nothing of a whole file without turns', async () => {
+    const home = tempDir();
+    const path = join(home, ROLLOUT);
+    const read = async (text: string) => {
+      write(home, { [ROLLOUT]: text });
+      const { runner } = fake(lsofOut({ 200: [['12', path]] }), [[200, LSTART]]);
+      return readActivity(codex(200), { codexHome: home, stepsDir: tempDir(), runner, now: () => NOW });
+    };
+    const filler = line('response_item', { type: 'message', role: 'assistant', content: 'x'.repeat(300 * 1024) });
+    const long = await read([event('task_started'), filler, exec('c1', 'await tools.exec_command({cmd:"npm test"})')].join('\n') + '\n');
+    assert.equal(long?.status, 'busy');
+    assert.equal(long?.tool?.running, true);
+    const whole = await read(exec('c1', 'await tools.exec_command({cmd:"npm test"})') + '\n');
+    assert.equal(whole?.status, undefined);
+  });
+});

@@ -537,8 +537,8 @@ describe('alerts and the recap', () => {
   });
 
   it('never draws text over text: at every height that fits the lists and two notices, each row is whole', () => {
-    // 22 rows: what the sections need at least for this data (21: FIXED_ROWS, PR 3, worktrees 2, files 3, commits 2), and one notice.
-    for (let height = 22; height <= 40; height++) {
+    // 21 rows: what the sections need at least for this data (FIXED_ROWS, PR 3, worktrees 2, files 3, commits 2); the alert takes the gap above the commits.
+    for (let height = 21; height <= 40; height++) {
       const lines = render({ recap, height }).split('\n').map((l) => l.trim());
       for (const start of ['ATTENTION 1 PR #42 · 1 failed check', 'CHANGES 3', 'COMMITS since', 'PR #42', 'OPEN ✔5', 'WORKTREES 2', 'hotfix']) {
         assert.ok(lines.some((l) => l.startsWith(start)), `height ${height}: no "${start}" row`);
@@ -549,9 +549,34 @@ describe('alerts and the recap', () => {
     }
   });
 
+  it('keeps every heading whole over an empty commit list, with and without an alert', () => {
+    const commits: GitInfo['commits'] = { ok: true, data: { mode: 'range', base: 'origin/main', truncated: false, commits: [] } };
+    const status = info().status;
+    assert.ok(status.ok);
+    const many = Array.from({ length: 40 }, (_, i): ChangedFile => ({ path: `f${i}.txt`, kind: 'modified', staged: false, unstaged: true, added: 1, deleted: 1 }));
+    const quiet: Section<PullRequest, PrError> = { ok: true, data: { ...(PR.ok ? PR.data : assert.fail()), checks: { pass: 5, fail: 0, pending: 0, failing: [] } } };
+    for (const list of [files, many]) {
+      const data = info({ commits, status: { ok: true, data: { ...status.data, files: list } } });
+      for (const [pr, least] of [[quiet, 19], [PR, 20]] as const) {
+        for (let height = least; height <= 70; height++) {
+          const lines = render({ info: data, pr, height }).split('\n').map((l) => l.trim());
+          for (const start of [`CHANGES ${list.length}`, 'COMMITS since', 'none ahead', 'PR #42', 'OPEN ✔5', 'WORKTREES 2', 'hotfix']) {
+            assert.ok(lines.some((l) => l.startsWith(start)), `${list.length} files, height ${height}: no "${start}" row`);
+          }
+        }
+      }
+    }
+  });
+
+  it('keeps a message of several lines on the key bar\'s one row', () => {
+    const lines = render({ status: { text: 'xdg-open: no handler\ntry another', tone: 'error' } }).split('\n');
+    assert.equal(lines.at(-1)!.trim(), 'xdg-open: no handler try another');
+  });
+
   it('gives the first alert a row before the recap, and the recap before the other alerts', () => {
     const at = (room: number) => noticeBudget(FIXED_ROWS + 3 + 2 + 3 + 2 + room, info(), PR, 5, 4);
-    assert.deepEqual(at(0), { alerts: 1, recap: 'none', gap: false, rows: 1 });
+    assert.deepEqual(at(0), { alerts: 1, recap: 'none', gap: false, rows: 1, tight: true });
+    assert.deepEqual(at(1), { alerts: 1, recap: 'none', gap: false, rows: 1 });
     assert.deepEqual(at(2), { alerts: 1, recap: 'line', gap: false, rows: 2 });
     assert.deepEqual(at(4), { alerts: 3, recap: 'line', gap: false, rows: 4 });
     assert.deepEqual(at(6), { alerts: 1, recap: 'full', gap: false, rows: 6 });

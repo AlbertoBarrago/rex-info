@@ -1,22 +1,11 @@
+import { userRequest } from '../agents/requests.js';
 import type { AgentTool, PullRequest, RunningProcess } from '../core/types.js';
 import { prLabel } from '../repo/pr.js';
 import { oneLine, safe } from '../report/format.js';
 
 /** Only a live, explicit request is actionable. A quiet session or a slow command is not evidence. */
 function pendingRequest(tool?: AgentTool): string | undefined {
-  if (!tool?.running) return undefined;
-  switch (tool.name) {
-    case 'AskUserQuestion':
-    case 'request_user_input':
-    case 'request_user_input_async':
-      return 'question pending';
-    case 'ExitPlanMode':
-      return 'plan approval requested';
-    case 'request_permissions':
-      return 'permission requested';
-    default:
-      return undefined;
-  }
+  return tool?.running ? userRequest(tool.name) : undefined;
 }
 
 /** Put human requests first so they survive a short panel. Never echo prompts or tool arguments. */

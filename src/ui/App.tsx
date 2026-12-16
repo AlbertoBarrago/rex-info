@@ -307,8 +307,11 @@ export function App({ dir, block, runner = execRunner, readProcesses = processes
   const visiblePr = pr && pr.branch === branchKey ? pr.section : undefined;
   const known = useRef<Omit<RecapSnapshot, 'at'>>({ git, pr: visiblePr, processes: procs });
   const [recap, setRecap] = useState<Recap>();
-  /** Set once the refresh that follows a show is over: the snapshot taken at hide, and when the panel came back. */
-  const [returned, setReturned] = useState<{ before: RecapSnapshot; shownAt: number }>();
+  /**
+   * Set once the refresh that follows a show is over: the snapshot taken at hide, when the panel came back, and
+   * git as first read then. The forge can take seconds more, and what changes meanwhile did not happen while away.
+   */
+  const [returned, setReturned] = useState<{ before: RecapSnapshot; shownAt: number; git: RecapSnapshot['git'] }>();
   useEffect(() => {
     known.current = { git, pr: visiblePr, processes: procs };
   }, [git, visiblePr, procs]);
@@ -329,8 +332,9 @@ export function App({ dir, block, runner = execRunner, readProcesses = processes
         const shownAt = Date.now();
         void refreshGit().then(async () => {
           if (hidden !== before) return;
+          const git = latestGit.current;
           await Promise.all([refreshPr(), refreshProcs()]);
-          if (hidden === before) setReturned({ before, shownAt });
+          if (hidden === before) setReturned({ before, shownAt, git });
         });
       },
       onError: (message) => setStatus({ text: `recap: ${message}`, tone: 'warn' }),
@@ -344,7 +348,10 @@ export function App({ dir, block, runner = execRunner, readProcesses = processes
   // Read after React commits the refresh results, including a possible branch switch.
   useEffect(() => {
     if (!returned || prLoading || refreshing) return;
-    const changes = diffRecap(returned.before, { ...known.current, at: returned.shownAt });
+    // A branch switched after the show brings its own PR: not the one to compare.
+    const sameBranch = known.current.git && returned.git && branchKeyOf(known.current.git) === branchKeyOf(returned.git);
+    const pr = sameBranch ? known.current.pr : undefined;
+    const changes = diffRecap(returned.before, { ...known.current, git: returned.git, pr, at: returned.shownAt });
     setRecap(isEmptyRecap(changes) ? undefined : changes);
     setReturned(undefined);
   }, [returned, prLoading, refreshing]);
