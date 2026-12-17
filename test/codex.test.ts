@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { PULSE_WINDOW_MS, readActivity } from '../src/agents/activity.js';
+import { PULSE_WINDOW_MS, readActivity, TRANSCRIPT_TAIL_BYTES } from '../src/agents/activity.js';
 import { codexToolDetail, findRollout, parseOpenRollouts, parseRollout, planSteps } from '../src/agents/codex.js';
 import { planSteps as declaredSteps, writeStepsFile } from '../src/agents/steps.js';
 import type { ExecResult, Runner } from '../src/core/exec.js';
@@ -113,6 +113,63 @@ describe('codex rollout reading', () => {
       ],
     });
     assert.equal(parseRollout(text.split('\n').slice(1).join('\n'), { since }).pulse?.earliest, Date.parse('2026-12-02T11:56:00.000Z'));
+  });
+});
+
+describe('codex output tokens', () => {
+  const at = (hms: string) => `2026-12-02T${hms}.000Z`;
+  const ms = (hms: string) => Date.parse(at(hms));
+  const count = (total: number, last: number, hms: string) =>
+    event('token_count', { info: { total_token_usage: { input_tokens: 9000, output_tokens: total }, last_token_usage: { input_tokens: 900, output_tokens: last } } }, at(hms));
+  const since = ms('11:55:00');
+  const tokens = (...lines: string[]) => parseRollout(lines.join('\n'), { since }).pulse?.tokens;
+
+  it('counts each message once, when first reported, leaving input out', () => {
+    assert.deepEqual(tokens(count(100, 100, '11:50:00'), count(150, 50, '11:56:00'), count(150, 50, '11:56:31'), count(170, 20, '11:58:00')), [
+      { id: 'tokens:150', at: ms('11:56:00'), output: 50 },
+      { id: 'tokens:170', at: ms('11:58:00'), output: 20 },
+    ]);
+  });
+
+  it('does not count a resumed session repeating a count from before the window', () => {
+    assert.equal(tokens(count(100, 100, '10:00:00'), call('x', 'shell', {}, at('10:01:00')), count(100, 100, '11:58:00')), undefined);
+  });
+
+  it('counts the first message of a session, not one that may repeat a count the tail cut off', () => {
+    const first = count(100, 100, '11:58:00');
+    assert.deepEqual(parseRollout(first, { since, whole: true }).pulse?.tokens, [{ id: 'tokens:100', at: ms('11:58:00'), output: 100 }]);
+    assert.equal(parseRollout(count(500, 100, '11:58:00'), { since, whole: true }).pulse?.tokens, undefined);
+    // In a cut tail even the first message's count may be a repeat.
+    assert.equal(tokens(first), undefined);
+  });
+
+  it('reads past the window start to the count before, when all the rest is known', () => {
+    const lines = [
+      count(80, 80, '11:53:00'),
+      call('old', 'shell', {}, at('11:54:00')),
+      count(100, 20, '11:58:00'),
+      event('user_message', { message: 'fix' }, at('11:59:50')),
+      event('task_started', {}, at('11:59:51')),
+      call('p', 'update_plan', { plan: [{ step: 'a', status: 'in_progress' }] }, at('11:59:52')),
+      output('p'),
+    ];
+    assert.deepEqual(tokens(...lines), [{ id: 'tokens:100', at: ms('11:58:00'), output: 20 }]);
+  });
+
+  it('reaches the activity from the rollout the agent holds open, whole or cut', async () => {
+    const read = async (text: string) => {
+      const home = tempDir({ [ROLLOUT]: text });
+      const f = fake(lsofOut({ 300: [['23', join(home, ROLLOUT)]] }), [[300, LSTART]]);
+      return (await readActivity(codex(300), { codexHome: home, runner: f.runner, stepsDir: tempDir(), now: () => NOW }))?.pulse?.tokens;
+    };
+    const repeat = count(100, 100, '11:58:00');
+    assert.deepEqual(await read(repeat + '\n'), [{ id: 'tokens:100', at: ms('11:58:00'), output: 100 }]);
+    const filler = line('response_item', { type: 'function_call_output', call_id: 'z', output: 'x'.repeat(TRANSCRIPT_TAIL_BYTES) });
+    assert.equal(await read([count(100, 100, '10:00:00'), filler, repeat].join('\n') + '\n'), undefined);
+  });
+
+  it('skips events without counts', () => {
+    assert.equal(tokens(event('token_count', { info: null }, at('11:58:00')), event('token_count', { info: { total_token_usage: {} } }, at('11:59:00'))), undefined);
   });
 });
 

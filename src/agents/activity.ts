@@ -7,7 +7,7 @@ import { codexHome, readCodexActivity } from './codex.js';
 import { isSettled, openCall } from './requests.js';
 import { parseLstart } from './procs.js';
 import { readStepsFile, stepsDir } from './steps.js';
-import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, RunningProcess, Step, Subagent } from '../core/types.js';
+import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, RunningProcess, Step, Subagent, TokenEvent } from '../core/types.js';
 
 /**
  * How much of a Claude Code transcript, a session's or a subagent's, is
@@ -105,11 +105,12 @@ export interface TranscriptActivity {
   /** The last todo list Claude Code wrote with its TodoWrite tool. */
   todos?: AgentSteps;
   /**
-   * With `since`: the tool calls made from `since` on, oldest first, and
+   * With `since`: the tool calls made from `since` on, oldest first, the
+   * output tokens of the messages written since then (absent when none), and
    * `earliest`, the oldest timestamp the text holds when it does not reach
    * back to `since` (undefined when it does).
    */
-  pulse?: { events: PulseEvent[]; earliest?: number };
+  pulse?: { events: PulseEvent[]; tokens?: TokenEvent[]; earliest?: number };
 }
 
 type Json = Record<string, unknown>;
@@ -191,6 +192,8 @@ function isHumanTurn(rec: Json): boolean {
 export function parseTranscript(text: string, { sidechain = false, since }: { sidechain?: boolean; since?: number } = {}): TranscriptActivity {
   const out: TranscriptActivity = {};
   const events: PulseEvent[] = [];
+  /** By message: Claude Code writes one record per content block, each with the whole message's usage. */
+  const tokens = new Map<string, TokenEvent>();
   /** A record older than `since` was seen: the pulse needs nothing earlier. Always true without `since`. */
   let pulseDone = since === undefined;
   let earliest: number | undefined;
@@ -218,7 +221,13 @@ export function parseTranscript(text: string, { sidechain = false, since }: { si
     if (rec.type === 'ai-title' && out.title === undefined) out.title = str(rec.aiTitle);
     else if (rec.type === 'last-prompt' && out.prompt === undefined) out.prompt = str(rec.lastPrompt);
     if (rec.type === 'user' && isHumanTurn(rec)) turnStart = true;
-    const content = (rec.message as Json | undefined)?.content;
+    const msg = rec.message as Json | undefined;
+    if (rec.type === 'assistant' && since !== undefined && !pulseDone && at >= since) {
+      const id = str(msg?.id);
+      const output = (msg?.usage as Json | undefined)?.output_tokens;
+      if (id && !tokens.has(id) && typeof output === 'number' && output > 0) tokens.set(id, { id, at, output });
+    }
+    const content = msg?.content;
     if (Array.isArray(content)) {
       for (let j = content.length - 1; j >= 0; j--) {
         const part = content[j] as Json | null;
@@ -247,7 +256,11 @@ export function parseTranscript(text: string, { sidechain = false, since }: { si
   if (since !== undefined) {
     events.reverse();
     // Not reaching `since` with no timestamp at all: nothing in the text is known to be recent.
-    out.pulse = pulseDone ? { events } : { events, earliest: earliest ?? Number.POSITIVE_INFINITY };
+    out.pulse = {
+      events,
+      ...(tokens.size > 0 ? { tokens: [...tokens.values()].reverse() } : {}),
+      ...(pulseDone ? {} : { earliest: earliest ?? Number.POSITIVE_INFINITY }),
+    };
   }
   return out;
 }
@@ -301,9 +314,9 @@ function parseSubagentMeta(text: string): { description?: string; agentType?: st
 
 /**
  * One subagent from its transcript and meta file (`sub`, undefined when it ended too long ago to
- * list), and its tool calls since the pulse window's start, whether listed or not.
+ * list), and its tool calls and output tokens since the pulse window's start, whether listed or not.
  */
-async function readSubagent(file: string, mtime: number, now: number): Promise<{ sub?: Subagent; events: PulseEvent[] }> {
+async function readSubagent(file: string, mtime: number, now: number): Promise<{ sub?: Subagent; events: PulseEvent[]; tokens: TokenEvent[] }> {
   const id = SUBAGENT_FILE.exec(basename(file))![1]!;
   let meta: ReturnType<typeof parseSubagentMeta> = { finished: false };
   try {
@@ -313,9 +326,10 @@ async function readSubagent(file: string, mtime: number, now: number): Promise<{
   }
   const t = parseTranscript((await readTailInfo(file, TRANSCRIPT_TAIL_BYTES)).text, { sidechain: true, since: now - PULSE_WINDOW_MS });
   const events = (t.pulse?.events ?? []).map((e) => ({ id: `${id}:${e.id}`, at: e.at, subagent: true }));
+  const tokens = (t.pulse?.tokens ?? []).map((e) => ({ ...e, id: `${id}:${e.id}`, subagent: true }));
   const age = now - mtime;
   const running = !meta.finished && age <= (t.tool?.running ? SUBAGENT_TOOL_MS : SUBAGENT_QUIET_MS);
-  if (!running && age > SUBAGENT_QUIET_MS) return { events };
+  if (!running && age > SUBAGENT_QUIET_MS) return { events, tokens };
   const description = meta.description ?? meta.agentType;
   const sub: Subagent = {
     id,
@@ -325,7 +339,7 @@ async function readSubagent(file: string, mtime: number, now: number): Promise<{
     ...(t.tool ? { tool: running ? t.tool : { ...t.tool, running: false } } : {}),
     updatedAt: mtime,
   };
-  return { sub, events };
+  return { sub, events, tokens };
 }
 
 /**
@@ -336,7 +350,7 @@ async function readSubagent(file: string, mtime: number, now: number): Promise<{
  * write, at most `MAX_SUBAGENTS`. A file that cannot be read is skipped and
  * named in `error`, the others still listed.
  */
-export async function readSubagents(transcript: string, now: number): Promise<{ list: Subagent[]; running?: number; events: PulseEvent[]; error?: string }> {
+export async function readSubagents(transcript: string, now: number): Promise<{ list: Subagent[]; running?: number; events: PulseEvent[]; tokens?: TokenEvent[]; error?: string }> {
   const root = join(transcript.replace(/\.jsonl$/, ''), 'subagents');
   const files = await agentFiles(root);
   let runs: string[] = [];
@@ -360,11 +374,13 @@ export async function readSubagents(transcript: string, now: number): Promise<{ 
   const errors: string[] = [];
   const list: Subagent[] = [];
   const events: PulseEvent[] = [];
+  const tokens: TokenEvent[] = [];
   for (const { file, mtime } of recent.slice(0, MAX_SUBAGENT_READS)) {
     try {
-      const { sub, events: calls } = await readSubagent(file, mtime, now);
+      const { sub, events: calls, tokens: written } = await readSubagent(file, mtime, now);
       if (sub) list.push(sub);
       events.push(...calls);
+      tokens.push(...written);
     } catch (e) {
       if (!isMissing(e)) errors.push(message(e));
     }
@@ -372,7 +388,7 @@ export async function readSubagents(transcript: string, now: number): Promise<{ 
   list.sort((a, b) => Number(b.running) - Number(a.running) || b.updatedAt - a.updatedAt);
   // Counted before the cap: the panel's `↳N` must not stop at the rows it has room for.
   const running = list.filter((s) => s.running).length;
-  return { list: list.slice(0, MAX_SUBAGENTS), ...(running > 0 ? { running } : {}), events, ...(errors.length ? { error: errors.join('; ') } : {}) };
+  return { list: list.slice(0, MAX_SUBAGENTS), ...(running > 0 ? { running } : {}), events, ...(tokens.length ? { tokens } : {}), ...(errors.length ? { error: errors.join('; ') } : {}) };
 }
 
 /** The session file of the first of `ids` that has one and whose start time matches, or undefined. */
@@ -394,6 +410,26 @@ async function findSession(dir: string, ids: readonly ProcessIdentity[]): Promis
     if (local === id.startedAt || utc === id.startedAt) return session;
   }
   return undefined;
+}
+
+/**
+ * Each message once, oldest first. A forked subagent's transcript starts
+ * with copies of the messages it was forked from, under the same message
+ * id: the session keeps its own, and between subagents the order is fixed,
+ * so a message does not change owner from one read to the next.
+ */
+function uniqueMessages(tokens: readonly TokenEvent[]): TokenEvent[] {
+  const owner = (e: TokenEvent): number => (e.subagent ? 1 : 0);
+  const ranked = [...tokens].sort((a, b) => owner(a) - owner(b) || a.at - b.at || (a.id < b.id ? -1 : 1));
+  const seen = new Set<string>();
+  const unique = ranked.filter((e) => {
+    // Without the subagent prefix: neither part of the id holds a colon.
+    const message = e.id.slice(e.id.indexOf(':') + 1);
+    if (seen.has(message)) return false;
+    seen.add(message);
+    return true;
+  });
+  return unique.sort((a, b) => a.at - b.at);
 }
 
 type ClaudeActivity = Omit<AgentActivity, 'steps'> & { todos?: AgentSteps };
@@ -431,7 +467,12 @@ export async function readClaudeActivity(dir: string, ids: readonly ProcessIdent
   }
   // A whole transcript that starts after `since` is a session that did nothing before it: known, not missing.
   const known = whole || t.pulse?.earliest === undefined ? since : Math.min(now, t.pulse.earliest);
-  const pulse = { since: known, events: [...(t.pulse?.events ?? []), ...subs.events].sort((a, b) => a.at - b.at) };
+  const tokens = uniqueMessages([...(t.pulse?.tokens ?? []), ...(subs.tokens ?? [])]);
+  const pulse = {
+    since: known,
+    events: [...(t.pulse?.events ?? []), ...subs.events].sort((a, b) => a.at - b.at),
+    ...(tokens.length > 0 ? { tokens } : {}),
+  };
   return {
     ...out,
     pulse,
