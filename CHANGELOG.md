@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- A long list of changed files stops at 10 rows while the commits, the agents or the pulse chart want the space, so it no longer hides them. Rows nobody wants go back to the files. The line that counts the hidden files names the key that shows them all: `▼ 40 more · f all`.
+
 ## [0.9.0] - 2026-12-16
 
 Focus on one section, see who is waiting for you, and what changed while you were away.

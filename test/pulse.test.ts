@@ -7,7 +7,7 @@ import { createElement } from 'react';
 import { parseTranscript, projectDirName, PULSE_WINDOW_MS, readActivity, TRANSCRIPT_TAIL_BYTES } from '../src/agents/activity.js';
 import type { GitInfo } from '../src/report/snapshot.js';
 import type { AgentActivity, Processes, ProcessesError, RunningProcess, Section } from '../src/core/types.js';
-import { agentsDemand, budget, FIXED_ROWS, noticeBudget } from '../src/ui/model.js';
+import { agentsDemand, budget, FIXED_ROWS, MAX_FILES, noticeBudget } from '../src/ui/model.js';
 import { Panel } from '../src/ui/Panel.js';
 import {
   AGENT_PULSE_ROWS,
@@ -19,6 +19,7 @@ import {
   layoutPulse,
   MAX_PULSE_AGENTS,
   MAX_PULSE_ROWS,
+  MIN_PULSE_ROWS,
   mergePulse,
   pickTraces,
   pulseAxis,
@@ -255,13 +256,28 @@ describe('pulse: layout', () => {
       worktrees: { ok: true, data: [{ path: '/work/app', branch: 'main', head: 'abc1234', current: true, locked: false, prunable: false, bare: false, detached: false }] },
     }) as unknown as GitInfo;
 
-  it('gets only rows nothing else wants, at most MAX_PULSE_ROWS, none without room for two', () => {
+  it('gets only rows the other sections leave, at most MAX_PULSE_ROWS, none without room for two', () => {
     assert.equal(budget(60, info(1), undefined, undefined, 0, true).pulse, MAX_PULSE_ROWS);
     assert.equal(budget(60, info(1), undefined, undefined, 0, false).pulse, 0);
     assert.equal(budget(FIXED_ROWS + 6, info(1), undefined, undefined, 0, true).pulse, 0);
-    // A long file list keeps its rows: the chart does not take them.
+    // A long file list stops at MAX_FILES, so the chart still shows.
     const crowded = budget(30, info(40), undefined, undefined, 0, true);
-    assert.equal(crowded.pulse, 0);
+    assert.equal(crowded.files, MAX_FILES);
+    assert.ok(crowded.pulse >= MIN_PULSE_ROWS);
+  });
+
+  it('takes only the rows its blocks fill, so none stays blank under a long file list', () => {
+    for (const traces of [2, 3, 4, 5, 9]) {
+      for (let h = FIXED_ROWS; h < 80; h++) {
+        const b = budget(h, info(200), undefined, undefined, 0, true, traces);
+        if (b.pulse === 0) continue;
+        const layout = layoutPulse(traces, b.pulse);
+        const drawn = layout.kind === 'one' ? layout.rows : layout.shown * AGENT_PULSE_ROWS + Number(layout.more > 0);
+        assert.equal(b.pulse, drawn, `${traces} traces at height ${h}`);
+        // Fixed rows, the PR line, the worktree, the empty commit list's line, the chart's heading and gap.
+        assert.equal(FIXED_ROWS + 3 + b.files + b.pulse + 2 + Number(b.pulseAxis), h, `${traces} traces at height ${h}`);
+      }
+    }
   });
 
   it('draws the chart under the agents within the width', () => {

@@ -250,7 +250,8 @@ function FileRow({ file, selected }: { file: ChangedFile; selected: boolean }) {
   );
 }
 
-function Files({ info, selected, limit }: { info: GitInfo; selected: string | undefined; limit: number }) {
+/** `focusHint` names the key that shows the whole list, on the line that says some of it is hidden. */
+function Files({ info, selected, limit, focusHint = false }: { info: GitInfo; selected: string | undefined; limit: number; focusHint?: boolean }) {
   if (!info.status.ok) {
     return (
       <Box flexDirection="column">
@@ -284,6 +285,7 @@ function Files({ info, selected, limit }: { info: GitInfo; selected: string | un
           {above > 0 ? `▲ ${above}` : ''}
           {above > 0 && below > 0 ? ' · ' : ''}
           {below > 0 ? `▼ ${below} more` : ''}
+          {focusHint ? ' · f all' : ''}
         </Text>
       ) : null}
     </Box>
@@ -846,7 +848,7 @@ export function Panel({ info, pr, focus, recap, selected, width, height, refresh
               {recap && notices.recap === 'line' && <Heading title="SINCE YOU LEFT" extra={[ago(recap.hiddenMs), ...summary].join(' · ')} />}
             </Box>
           )}
-          <Files info={info} selected={selected} limit={b.files} />
+          <Files info={info} selected={selected} limit={b.files} focusHint />
           <Box marginTop={notices.tight ? 0 : 1}>
             <Commits info={info} limit={b.commits} now={now} />
           </Box>

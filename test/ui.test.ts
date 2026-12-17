@@ -15,6 +15,8 @@ import {
   keyBar,
   keyBarText,
   layoutProcesses,
+  MAX_COMMITS,
+  MAX_FILES,
   MAX_PROCESS_ROWS,
   moveSelection,
   noticeBudget,
@@ -261,6 +263,40 @@ describe('panel model', () => {
     assert.equal(tiny.files, 3);
     // Few files: the list takes only what it needs.
     assert.equal(budget(60, info(), PR).files, 3);
+  });
+
+  it('caps a long file list while the sections below want rows, then gives it back the rest', () => {
+    const base = info();
+    assert.ok(base.status.ok && base.commits.ok);
+    const one = base.commits.data.commits[0]!;
+    const many = info({
+      status: { ok: true, data: { ...base.status.data, files: Array.from({ length: 50 }, (_, i) => ({ ...files[0]!, path: `f${i}` })) } },
+      commits: { ok: true, data: { ...base.commits.data, commits: Array.from({ length: 30 }, (_, i) => ({ ...one, sha: String(i) })) } },
+    });
+    const agents = 8;
+    const at = (h: number) => budget(h, many, PR, undefined, agents, true);
+    for (let h = FIXED_ROWS; h < 90; h++) {
+      const b = at(h);
+      assert.ok(b.files >= 3, `files ${b.files} at height ${h}`);
+      if (b.files > MAX_FILES) {
+        assert.equal(b.commits, MAX_COMMITS, `commits at height ${h}`);
+        assert.equal(b.agents, agents, `agents at height ${h}`);
+        // The chart needs its heading, its gap and two rows: fewer than that go to the files.
+        assert.ok(b.pulse > 0 || b.files - MAX_FILES < 4, `pulse at height ${h}`);
+      }
+    }
+    assert.ok(at(89).files > MAX_FILES);
+    // Nothing else to show: the files use the whole pane, as before.
+    assert.ok(budget(60, many, PR).files > MAX_FILES);
+  });
+
+  it('names the key that shows every file when the overview hides some', () => {
+    const base = info();
+    assert.ok(base.status.ok);
+    const many = info({ status: { ok: true, data: { ...base.status.data, files: Array.from({ length: 50 }, (_, i) => ({ ...files[0]!, path: `f${i}` })) } } });
+    assert.match(render({ height: 30, info: many }), /▼ \d+ more · f all/);
+    assert.doesNotMatch(render({ height: 30, info: many, focus: { section: 'files', offset: 0 } }), /f all/);
+    assert.doesNotMatch(render({ height: 30 }), /f all/);
   });
 });
 
