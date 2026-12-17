@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Output tokens beside the PULSE rate: `7 bpm · 3.2k tok/min`, the tokens of the messages Claude Code and Codex wrote in the last minute, reasoning included, input and cache left out. Each agent's and subagent's block shows its own in panes wide enough (62 columns). A beat is still one tool call. `status --json` carries them as `activity.pulse.tokens` (additive, schema 1 still holds).
+
 ## [0.9.1] - 2026-12-17
 
 A long list of changes no longer hides the rest of the panel.

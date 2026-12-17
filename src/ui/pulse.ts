@@ -1,4 +1,4 @@
-import type { Processes, ProcessesError, PulseEvent, RunningProcess, Section, Subagent } from '../core/types.js';
+import type { Processes, ProcessesError, PulseEvent, RunningProcess, Section, Subagent, TokenEvent } from '../core/types.js';
 
 /**
  * The pulse chart: agents' tool calls drawn as a heart monitor's
@@ -35,6 +35,8 @@ export interface PulseHistory {
   seenAt: number;
   /** Calls by key (agent identity and call id), so a call seen twice counts once. */
   events: Record<string, PulseEvent>;
+  /** Output tokens by key (agent identity and message id), kept like the calls. */
+  tokens?: Record<string, TokenEvent>;
 }
 
 /**
@@ -54,10 +56,13 @@ export function mergePulse(prev: PulseHistory | undefined, procs: Section<Proces
   const since = Math.max(start, continuous ? prev.since : readSince);
   const events: Record<string, PulseEvent> = {};
   if (continuous) for (const [k, e] of Object.entries(prev.events)) if (e.at >= since) events[k] = e;
+  const tokens: Record<string, TokenEvent> = {};
+  if (continuous) for (const [k, e] of Object.entries(prev.tokens ?? {})) if (e.at >= since) tokens[k] = e;
   for (const p of agents) {
     for (const e of p.activity!.pulse!.events) if (e.at >= since) events[`${agentKey(p)}:${e.id}`] = e;
+    for (const e of p.activity!.pulse!.tokens ?? []) if (e.at >= since) tokens[`${agentKey(p)}:${e.id}`] = e;
   }
-  return { since, seenAt: now, events };
+  return { since, seenAt: now, events, tokens };
 }
 
 /** One agent's share of the history, or one of its subagents', for its own trace. */
@@ -77,10 +82,12 @@ export interface AgentTrace {
  */
 export function splitPulse(history: PulseHistory, agents: readonly RunningProcess[]): AgentTrace[] {
   const entries = Object.entries(history.events);
-  const pick = (keep: (key: string, e: PulseEvent) => boolean): PulseHistory => ({
+  const tokens = Object.entries(history.tokens ?? {});
+  const pick = (keep: (key: string, e: PulseEvent | TokenEvent) => boolean): PulseHistory => ({
     since: history.since,
     seenAt: history.seenAt,
     events: Object.fromEntries(entries.filter(([k, e]) => keep(k, e))),
+    tokens: Object.fromEntries(tokens.filter(([k, e]) => keep(k, e))),
   });
   return agents
     .filter((p) => p.kind === 'agent' && p.activity?.pulse)
@@ -132,6 +139,9 @@ export function layoutPulse(traces: number, rows: number): PulseLayout {
 
 /** Time per dot column of the trace: a monitor shows a short span, so single beats stay apart. */
 export const DOT_MS = 1000;
+
+/** Panes narrower than this keep an agent's title instead of its token rate. */
+export const MIN_TOKEN_COLS = 60;
 
 /** What a beat means, in the axis under the traces. */
 export const PULSE_LEGEND = '1 beat = 1 tool call';
@@ -231,6 +241,24 @@ export function brailleRows(ys: ReadonlyArray<number | null>, rows: number): str
 /** Calls in the minute up to `now`: the beats per minute in the heading. */
 export function bpm(history: PulseHistory, now: number): number {
   return Object.values(history.events).filter((e) => e.at > now - 60_000 && e.at <= now).length;
+}
+
+/**
+ * Output tokens of the messages written in the minute up to `now`. Per
+ * minute, not per second: the agents' files give a message's tokens only
+ * once it is written, so the figure moves in steps.
+ */
+export function tokensPerMinute(history: PulseHistory, now: number): number {
+  return Object.values(history.tokens ?? {}).reduce((sum, e) => (e.at > now - 60_000 && e.at <= now ? sum + e.output : sum), 0);
+}
+
+/** The token rate as the panel prints it, `3.2k tok/min`; undefined when no message was written in the last minute. */
+export function tokenRate(history: PulseHistory, now: number): string | undefined {
+  const n = tokensPerMinute(history, now);
+  if (n === 0) return undefined;
+  // 9950 and up would round to `10.0k`.
+  const short = n < 1000 ? `${n}` : n < 9950 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n / 1000)}k`;
+  return `${short} tok/min`;
 }
 
 /** The newest call up to `now`, for the section heading; undefined with none. A call stamped ahead of the panel's clock waits for it, as in `bpm`. */

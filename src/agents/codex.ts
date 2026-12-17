@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import { execRunner, type ExecResult, type Runner } from '../core/exec.js';
 import { isMissing, readTailInfo } from '../core/files.js';
 import { isInside, LSOF_FALLBACKS, lsofAnswered, parseLsofFields, parsePs, PROCS_TIMEOUT_MS, procsEnv, unescapeLsofName } from './procs.js';
-import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, Step } from '../core/types.js';
+import type { AgentActivity, AgentSteps, AgentTool, ProcessIdentity, PulseEvent, Step, TokenEvent } from '../core/types.js';
 
 /** Codex's home: `$CODEX_HOME`, else `~/.codex`. Its live sessions write `sessions/YYYY/MM/DD/rollout-*.jsonl`. */
 export function codexHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -111,7 +111,7 @@ export interface RolloutActivity {
   /** The last plan Codex wrote with its `update_plan` tool. */
   plan?: AgentSteps;
   /** As `TranscriptActivity.pulse`. */
-  pulse?: { events: PulseEvent[]; earliest?: number };
+  pulse?: { events: PulseEvent[]; tokens?: TokenEvent[]; earliest?: number };
 }
 
 type Json = Record<string, unknown>;
@@ -218,17 +218,36 @@ export function planSteps(input: Json | undefined, at: number): AgentSteps | und
   return { source: 'todo', items, updatedAt: at };
 }
 
+/** The output tokens of a `token_count` event: the session's `total` so far and the last message's; undefined when either is missing (Codex also sends rate limits alone). */
+function tokenCount(payload: Json): { total: number; output: number } | undefined {
+  const info = obj(payload.info);
+  const total = obj(info?.total_token_usage)?.output_tokens;
+  const output = obj(info?.last_token_usage)?.output_tokens;
+  return typeof total === 'number' && typeof output === 'number' ? { total, output } : undefined;
+}
+
 /**
  * Reads the latest status, prompt, tool call and plan from the JSONL
  * records of a rollout tail, newest first. The format is Codex's own, not a
  * public one: every field is checked and a line that does not parse is
  * skipped. The tool is the newest call of the current turn still waiting for
  * its output, else the newest call; `since` collects the pulse as
- * `parseTranscript` does.
+ * `parseTranscript` does, and `whole` says the text is the whole rollout, not
+ * a tail with records cut off before it.
  */
-export function parseRollout(text: string, { since }: { since?: number } = {}): RolloutActivity {
+export function parseRollout(text: string, { since, whole = false }: { since?: number; whole?: boolean } = {}): RolloutActivity {
   const out: RolloutActivity = {};
   const events: PulseEvent[] = [];
+  const tokens: TokenEvent[] = [];
+  /**
+   * The oldest token count seen so far, counted only once the one before it
+   * is known: Codex repeats the last count, hours later when a session is
+   * resumed, and only an unchanged total tells a repeat from a new message.
+   */
+  let pending: { total: number; output: number; at: number } | undefined;
+  const countPending = (): void => {
+    if (pending && pending.output > 0) tokens.push({ id: `tokens:${pending.total}`, at: pending.at, output: pending.output });
+  };
   let pulseDone = since === undefined;
   let earliest: number | undefined;
   const outputs = new Set<string>();
@@ -264,6 +283,12 @@ export function parseRollout(text: string, { since }: { since?: number } = {}): 
       } else if (payload.type === 'task_started' || payload.type === 'task_complete' || payload.type === 'turn_aborted') {
         out.status ??= payload.type === 'task_started' ? 'busy' : 'idle';
         pastTurnBoundary = true;
+      } else if (payload.type === 'token_count' && since !== undefined) {
+        const count = tokenCount(payload);
+        if (count) {
+          if (count.total !== pending?.total) countPending();
+          pending = !pulseDone && at >= since ? { ...count, at } : undefined;
+        }
       }
     } else if (rec.type === 'response_item') {
       const callId = str(payload.call_id);
@@ -291,13 +316,19 @@ export function parseRollout(text: string, { since }: { since?: number } = {}): 
       }
     }
     const toolSettled = latest !== undefined && (pastTurnBoundary || isSettled(running));
-    if (out.prompt !== undefined && out.status !== undefined && out.plan !== undefined && toolSettled && pulseDone) break;
+    if (out.prompt !== undefined && out.status !== undefined && out.plan !== undefined && toolSettled && pulseDone && pending === undefined) break;
   }
   const tool = running ?? latest;
   if (tool) out.tool = tool;
   if (since !== undefined) {
     events.reverse();
-    out.pulse = pulseDone ? { events } : { events, earliest: earliest ?? Number.POSITIVE_INFINITY };
+    // Nothing before it in the text: counted only when it is the session's first message, else it may repeat one that was cut off.
+    if (whole && pending?.total === pending?.output) countPending();
+    out.pulse = {
+      events,
+      ...(tokens.length > 0 ? { tokens: tokens.reverse() } : {}),
+      ...(pulseDone ? {} : { earliest: earliest ?? Number.POSITIVE_INFINITY }),
+    };
   }
   return out;
 }
@@ -329,7 +360,7 @@ export async function readCodexActivity(home: string, ids: readonly ProcessIdent
     if (isMissing(e)) return undefined;
     return { error: `rollout: ${(e as Error).message}` };
   }
-  const r = parseRollout(tail.text, { since: opts.since });
+  const r = parseRollout(tail.text, { since: opts.since, whole: tail.whole });
   // A whole rollout that starts after `since` is a session that did nothing before it: known, not missing.
   const known = tail.whole || r.pulse?.earliest === undefined ? opts.since : Math.min(opts.now, r.pulse.earliest);
   // A long turn starts before the tail. Codex calls tools only inside a turn, so calls with no start or end
@@ -341,6 +372,6 @@ export async function readCodexActivity(home: string, ids: readonly ProcessIdent
     // An idle session's last call is over, whatever the rollout says (an interrupted call never gets an output).
     ...(r.tool ? { tool: status === 'idle' ? { ...r.tool, running: false } : r.tool } : {}),
     ...(r.plan && r.plan.items.length > 0 ? { plan: r.plan } : {}),
-    pulse: { since: known, events: r.pulse?.events ?? [] },
+    pulse: { since: known, events: r.pulse?.events ?? [], ...(r.pulse?.tokens ? { tokens: r.pulse.tokens } : {}) },
   };
 }

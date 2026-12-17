@@ -30,7 +30,7 @@ import {
   viewportStart,
 } from './model.js';
 import { BANNER_GAP, BANNER_WIDTH, FACE, FACE_COMPACT, WORD_INFO, WORD_REX } from './brand.js';
-import { AGENT_TRACE_ROWS, bpm, brailleRows, ecgTrace, lastCall, layoutPulse, pickTraces, pulseAxis, splitPulse, traceColor, type AgentTrace, type PulseHistory } from './pulse.js';
+import { AGENT_TRACE_ROWS, bpm, brailleRows, ecgTrace, lastCall, layoutPulse, MIN_TOKEN_COLS, pickTraces, pulseAxis, splitPulse, tokenRate, traceColor, type AgentTrace, type PulseHistory } from './pulse.js';
 
 /** The rex-scry / rex-usage palette, so the Rex panels look like one family. */
 export const COLOR = {
@@ -629,7 +629,8 @@ function Agents({ info, processes, rows, now, viewport }: { viewport?: { start: 
  * The agents' tool calls as a heart monitor's trace, newest on the right:
  * one beat per call, one dot column per second, coloured by height and
  * faded on the older side, blank where nothing is known. The heart beats
- * while there were calls in the last minute; the axis under the traces
+ * while there were calls in the last minute; the output tokens of that minute
+ * stand beside its rate when they fit; the axis under the traces
  * says how far back they reach and what a beat is. One chart for a single agent
  * (or when blocks do not fit); with several, or with subagents at work, a
  * block each, with its own heart and rate, in the agents section's order, and
@@ -641,6 +642,10 @@ function Pulse({ history, traces, rows, axis, gaps, columns, now, current }: { h
   const axisLine = axis ? pulseAxis(cols) : undefined;
   const rate = bpm(history, now);
   const last = lastCall(history, now);
+  const lastText = last !== undefined ? ` · last ${ago(now - last)}` : '';
+  const tokens = tokenRate(history, now);
+  // Dropped rather than pushing the last call out of a narrow pane.
+  const tokenText = tokens && `♥ PULSE ${rate} bpm · ${tokens}${lastText}`.length <= cols ? ` · ${tokens}` : '';
   const layout = layoutPulse(traces.length, rows);
   return (
     <Box marginTop={1} flexDirection="column">
@@ -649,8 +654,10 @@ function Pulse({ history, traces, rows, axis, gaps, columns, now, current }: { h
         <Text bold color={COLOR.accent}>
           PULSE
         </Text>{' '}
-        <Text color={COLOR.name}>{rate} bpm</Text>
-        {last !== undefined ? <Text dimColor> · last {ago(now - last)}</Text> : null}
+        <Text color={COLOR.name}>
+          {rate} bpm{tokenText}
+        </Text>
+        <Text dimColor>{lastText}</Text>
       </Text>
       {layout.kind === 'one' ? (
         <Trace history={history} rows={layout.rows} cols={cols} now={now} />
@@ -676,6 +683,7 @@ function Heart({ beating, now }: { beating: boolean; now: number }) {
 function AgentTraceView({ pulse, gap, cols, now, current }: { pulse: AgentTrace; gap: boolean; cols: number; now: number; current: string | undefined }) {
   const { proc: p, sub } = pulse;
   const rate = bpm(pulse.history, now);
+  const tokens = cols >= MIN_TOKEN_COLS ? tokenRate(pulse.history, now) : undefined;
   const where = p.worktree !== current ? clip(baseName(p.worktree), 16) : '';
   return (
     <Box marginTop={gap ? 1 : 0} flexDirection="column">
@@ -692,7 +700,7 @@ function AgentTraceView({ pulse, gap, cols, now, current }: { pulse: AgentTrace;
           </Text>
         </Box>
         <Box flexShrink={0}>
-          <Text color={COLOR.name}> {rate} bpm</Text>
+          <Text color={COLOR.name}> {rate} bpm{tokens ? ` · ${tokens}` : ''}</Text>
         </Box>
       </Box>
       <Trace history={pulse.history} rows={AGENT_TRACE_ROWS} cols={cols} now={now} />

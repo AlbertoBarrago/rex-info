@@ -21,12 +21,15 @@ import {
   MAX_PULSE_ROWS,
   MIN_PULSE_ROWS,
   mergePulse,
+  MIN_TOKEN_COLS,
   pickTraces,
   pulseAxis,
   pulseRowDemand,
   PULSE_LEGEND,
   spanLabel,
   splitPulse,
+  tokenRate,
+  tokensPerMinute,
   traceColor,
   type PulseHistory,
 } from '../src/ui/pulse.js';
@@ -484,6 +487,111 @@ describe('pulse: per agent', () => {
     const at = lines.findIndex((l) => l.includes('PULSE'));
     assert.doesNotMatch(lines.slice(at + 1).join('\n'), /♥ claude/);
     assert.match(lines[at + 1]!, /[\u2801-\u28ff]/);
+  });
+});
+
+describe('pulse: output tokens', () => {
+  const block = (msg: string, at: number, output: unknown, extra: object = {}): string =>
+    rec({ type: 'assistant', timestamp: iso(at), ...extra, message: { id: msg, content: [{ type: 'text', text: 'hi' }], usage: { input_tokens: 5000, cache_read_input_tokens: 90_000, output_tokens: output } } });
+  const history = (outputs: Array<[number, number]>): PulseHistory => ({
+    since: 0,
+    seenAt: NOW,
+    events: { a: { id: 'a', at: NOW - 4000 } },
+    tokens: Object.fromEntries(outputs.map(([at, output], i) => [`m${i}`, { id: `m${i}`, at, output }])),
+  });
+
+  it('counts a message of several records once, at its last one, leaving input and cache out', () => {
+    const since = NOW - 60_000;
+    const text = [block('m0', since - 1000, 999), block('m1', NOW - 9000, 587), block('m1', NOW - 8000, 587), block('m2', NOW - 1000, 40), block('m3', NOW - 500, 0), block('m4', NOW - 400, 'x')].join('\n');
+    assert.deepEqual(parseTranscript(text, { since }).pulse, {
+      events: [],
+      tokens: [
+        { id: 'm1', at: NOW - 8000, output: 587 },
+        { id: 'm2', at: NOW - 1000, output: 40 },
+      ],
+    });
+  });
+
+  it("reads the session's and its subagents' tokens, and splits them like the calls", async () => {
+    const claudeDir = claudeHome(block('m1', NOW - 5000, 100), [{ id: 'x1', lines: [block('m2', NOW - 3000, 30, { isSidechain: true })], age: 3000 }]);
+    const activity = await readActivity(agent(200), { claudeDir, stepsDir: tempDir(), now: () => NOW });
+    assert.deepEqual(activity?.pulse?.tokens, [
+      { id: 'm1', at: NOW - 5000, output: 100 },
+      { id: 'x1:m2', at: NOW - 3000, output: 30, subagent: true },
+    ]);
+    const p = agent(200, activity);
+    const h = mergePulse(undefined, procs([p]), NOW, PULSE_WINDOW_MS)!;
+    assert.equal(tokensPerMinute(h, NOW), 130);
+    assert.deepEqual(splitPulse(h, [p]).map((t) => [t.sub?.id, tokensPerMinute(t.history, NOW)]), [[undefined, 100], ['x1', 30]]);
+  });
+
+  it('counts a message copied into forked subagents once, for the session, else always for the same subagent', async () => {
+    const side = { isSidechain: true };
+    const shared = block('m1', NOW - 5000, 1000);
+    const copy = block('m1', NOW - 5000, 1000, side);
+    const own = block('m2', NOW - 3000, 30, side);
+    const read = async (ages: [number, number]) => {
+      const claudeDir = claudeHome(shared, [{ id: 'x1', lines: [copy, own], age: ages[0] }, { id: 'x2', lines: [copy, own], age: ages[1] }]);
+      return (await readActivity(agent(200), { claudeDir, stepsDir: tempDir(), now: () => NOW }))?.pulse?.tokens;
+    };
+    const expected = [
+      { id: 'm1', at: NOW - 5000, output: 1000 },
+      { id: 'x1:m2', at: NOW - 3000, output: 30, subagent: true },
+    ];
+    // Whichever subagent wrote last.
+    assert.deepEqual(await read([1000, 2000]), expected);
+    assert.deepEqual(await read([2000, 1000]), expected);
+  });
+
+  it("counts an ended subagent's tokens in the whole history only", async () => {
+    const claudeDir = claudeHome(block('m1', NOW - 5000, 100), [{ id: 'x1', lines: [block('m2', NOW - 30_000, 30, { isSidechain: true })], age: 70_000 }]);
+    const p = agent(200, await readActivity(agent(200), { claudeDir, stepsDir: tempDir(), now: () => NOW }));
+    const h = mergePulse(undefined, procs([p]), NOW, PULSE_WINDOW_MS)!;
+    assert.equal(tokensPerMinute(h, NOW), 130);
+    assert.deepEqual(splitPulse(h, [p]).map((t) => tokensPerMinute(t.history, NOW)), [100]);
+  });
+
+  it('keeps tokens across overlapping reads, once each, and drops them after a gap', () => {
+    const read = (since: number, tokens: Array<{ id: string; at: number; output: number }>) => procs([agent(1, { pulse: { since, events: [], tokens } })]);
+    const m1 = { id: 'm1', at: NOW - 5000, output: 10 };
+    const first = mergePulse(undefined, read(NOW - 20_000, [m1]), NOW, PULSE_WINDOW_MS)!;
+    const second = mergePulse(first, read(NOW - 6000, [m1, { id: 'm2', at: NOW + 1000, output: 5 }]), NOW + 2000, PULSE_WINDOW_MS)!;
+    assert.equal(tokensPerMinute(second, NOW + 2000), 15);
+    const gap = mergePulse(second, read(NOW + 3000, []), NOW + 4000, PULSE_WINDOW_MS)!;
+    assert.equal(tokensPerMinute(gap, NOW + 4000), 0);
+  });
+
+  it('sums the last minute only, and prints it short', () => {
+    assert.equal(tokensPerMinute(history([[NOW - 60_000, 1], [NOW - 59_000, 2], [NOW, 4], [NOW + 1000, 8]]), NOW), 6);
+    const rate = (n: number) => tokenRate(history([[NOW, n]]), NOW);
+    assert.deepEqual([999, 1000, 3249, 9949, 9950, 31_600].map(rate), ['999 tok/min', '1.0k tok/min', '3.2k tok/min', '9.9k tok/min', '10k tok/min', '32k tok/min']);
+    assert.equal(tokenRate(history([]), NOW), undefined);
+  });
+
+  it('shows the rate where it fits, never at the cost of the last call or of a title', () => {
+    const info = {
+      repo: { ok: true, data: { root: '/work/app', gitDir: '/work/app/.git', commonDir: '/work/app/.git' } },
+      status: { ok: true, data: { branch: 'main', detached: false, head: 'abc1234', upstream: null, files: [], stashes: 0 } },
+      commits: { ok: true, data: { mode: 'recent', base: null, commits: [] } },
+      worktrees: { ok: true, data: [{ path: '/work/app', branch: 'main', head: 'abc1234', current: true, locked: false, prunable: false, bare: false, detached: false }] },
+    } as unknown as GitInfo;
+    const two = [1, 2].map((pid) => agent(pid, { status: 'busy', title: 'build the parser', pulse: { since: 0, events: [{ id: 'a', at: NOW - 8000 }], tokens: [{ id: 'm', at: NOW - 8000, output: 1600 }] } }));
+    const h = mergePulse(undefined, procs(two), NOW, PULSE_WINDOW_MS)!;
+    const render = (width: number): string[] =>
+      renderToString(
+        createElement(Panel, { info, pr: undefined, selected: undefined, width, height: 60, refreshing: false, prLoading: false, status: undefined, now: NOW, processes: procs(two), pulse: h }),
+        { columns: width },
+      )
+        .replace(/\x1b\[[0-9;]*m/g, '')
+        .split('\n');
+    for (let width = 30; width <= 90; width++) {
+      const lines = render(width);
+      assert.ok(lines.every((l) => [...l].length <= width), `width ${width}`);
+      const at = lines.findIndex((l) => l.includes('PULSE'));
+      const full = '♥ PULSE 2 bpm · 3.2k tok/min · last 8s';
+      assert.equal(lines[at]!.trim(), width - 2 >= full.length ? full : '♥ PULSE 2 bpm · last 8s', `width ${width}`);
+      assert.match(lines[at + 2]!, width - 2 >= MIN_TOKEN_COLS ? /build the parser\s+1 bpm · 1\.6k tok\/min$/ : /\s1 bpm$/, `width ${width}`);
+    }
   });
 });
 

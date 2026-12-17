@@ -255,8 +255,8 @@ export interface AgentActivity {
    */
   subagentsRunning?: number;
   /**
-   * The tool calls of the last minutes, for the panel's pulse chart. Claude
-   * Code only. Additive: schema version 1 still holds.
+   * The tool calls of the last minutes, for the panel's pulse chart, and
+   * their output tokens. Claude Code and Codex. Additive: schema version 1 still holds.
    */
   pulse?: AgentPulse;
   /** Why some of the activity could not be read (a file present but unreadable or malformed). */
@@ -282,6 +282,23 @@ export interface PulseEvent {
 export interface AgentPulse {
   since: number;
   events: PulseEvent[];
+  /** The output tokens of the messages written since `since`. Absent when none is known. Additive: schema version 1 still holds. */
+  tokens?: TokenEvent[];
+}
+
+/**
+ * The output tokens of one model message (reasoning included, input and
+ * cache never), known only once the message is written: there is no live
+ * rate in the agents' files.
+ */
+export interface TokenEvent {
+  /** Stable across reads, prefixed with the subagent's id for a subagent's message. */
+  id: string;
+  /** When the message was written, milliseconds since the epoch. */
+  at: number;
+  output: number;
+  /** Written by one of the session's subagents, not the session itself. */
+  subagent?: boolean;
 }
 
 /** A subagent a Claude Code session started, read from its own transcript under the session's directory. */
