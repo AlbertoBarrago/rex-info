@@ -1,5 +1,5 @@
 import type { GitInfo } from '../report/snapshot.js';
-import { layoutPulse, MIN_PULSE_ROWS, pulseRowDemand } from './pulse.js';
+import { AGENT_PULSE_ROWS, layoutPulse, MIN_PULSE_ROWS, pulseRowDemand } from './pulse.js';
 import { BANNER_ROWS } from './brand.js';
 import type { AgentTool, ChangedFile, Endpoint, PrError, Processes, ProcessesError, PullRequest, RunningProcess, Section, Step, Subagent, Worktree } from '../core/types.js';
 
@@ -80,6 +80,8 @@ export const FIXED_ROWS = 3 + 4 + 3 + 1;
 export const MAX_WORKTREES = 4;
 export const MAX_FAILING = 3;
 export const MAX_COMMITS = 10;
+/** Rows the changed files keep while another section still wants some, the "more" line included. `f` shows them all. */
+export const MAX_FILES = 10;
 /** Process detail rows, `+N more` included: the worktree area must not swallow the lists above it. */
 export const MAX_PROCESS_ROWS = 6;
 /** The changed files never get fewer rows than this, whatever the process rows ask for. */
@@ -152,9 +154,11 @@ export function noticeBudget(height: number, info: GitInfo | undefined, pr: Sect
 
 /**
  * Splits the pane's height between the sections. The PR and worktrees take
- * the few rows they need first; the changed files (the only list you act
- * on) get most of the rest, with a minimum of 3; commits get what the files
- * leave, up to MAX_COMMITS. "more" lines are part of each list's rows.
+ * the few rows they need first; the changed files get at least 3 rows and
+ * stop at MAX_FILES, so a long list never hides the sections below it;
+ * commits (up to MAX_COMMITS), agents and the pulse chart take what the
+ * files leave. Rows none of them wants go back to the files. "more" lines
+ * are part of each list's rows.
  */
 export function budget(
   height: number,
@@ -184,8 +188,8 @@ export function budget(
   const reserved = agentDemand > 0 && agentSpare >= 1 ? Math.min(agentDemand, MIN_AGENT_ROWS, agentSpare) : 0;
   const free = before - processNotes - processes - (reserved > 0 ? reserved + AGENT_CHROME_ROWS : 0);
   const commitShare = Math.max(1, Math.min(commits, MAX_COMMITS, Math.max(2, Math.floor(free * 0.35))));
-  // Files first, but never below 3 rows; commits take whatever the files leave.
-  const fileRows = Math.min(Math.max(files, 1), Math.max(MIN_FILE_ROWS, free - commitShare));
+  // Files first, between 3 rows and MAX_FILES; commits take whatever the files leave.
+  const fileRows = Math.min(Math.max(files, 1), MAX_FILES, Math.max(MIN_FILE_ROWS, free - commitShare));
   const commitRows = Math.min(commits, MAX_COMMITS, Math.max(1, free - fileRows));
   // What no list wants (the empty space under short lists) goes to the agents, up to what they ask for.
   // An empty or failed commit list still draws one line ("no commits yet", the error).
@@ -193,20 +197,24 @@ export function budget(
   let agents = reserved;
   if (reserved > 0) agents += Math.min(left, agentDemand - reserved);
   else if (agentDemand > 0 && left > AGENT_CHROME_ROWS) agents = Math.min(agentDemand, left - AGENT_CHROME_ROWS);
-  // The pulse chart is last in line: only rows nothing else wants, and only with room for a readable chart.
+  // The pulse chart comes after the agents: only rows they and the capped lists leave, and only with room for a readable chart.
   const unused = left - (agents - reserved) - (reserved === 0 && agents > 0 ? AGENT_CHROME_ROWS : 0) - PULSE_CHROME_ROWS;
-  const pulse = pulseDemand && unused >= MIN_PULSE_ROWS ? Math.min(unused, pulseRowDemand(pulseTraces)) : 0;
+  const pulseRoom = pulseDemand && unused >= MIN_PULSE_ROWS ? Math.min(unused, pulseRowDemand(pulseTraces)) : 0;
+  const layout = layoutPulse(pulseTraces, pulseRoom);
+  // Blocks are drawn whole: charge only the rows they fill, so the remainder is not left blank.
+  const pulse = pulseRoom > 0 && layout.kind === 'each' ? layout.shown * AGENT_PULSE_ROWS + (layout.more > 0 ? 1 : 0) : pulseRoom;
   // The banner comes after everything, the pulse chart included: identity never pushes data off screen.
   // Not before the first snapshot: an empty panel has room for it, and the header would jump once a long list lands.
   const leftover = unused + PULSE_CHROME_ROWS - (pulse > 0 ? pulse + PULSE_CHROME_ROWS : 0);
   // The axis only explains the traces: it gives way before any of them.
   const pulseAxis = pulse > 0 && leftover >= 1;
+  // Every section has its rows: a file list cut at MAX_FILES takes back what is left, before any decoration.
+  const returned = Math.max(0, Math.min(files - fileRows, leftover - (pulseAxis ? 1 : 0)));
   // Air between the blocks is the first thing to go, all of it at once so they stay evenly spaced.
-  const afterAxis = leftover - (pulseAxis ? 1 : 0);
-  const layout = layoutPulse(pulseTraces, pulse);
+  const afterAxis = leftover - (pulseAxis ? 1 : 0) - returned;
   const gapRows = pulse > 0 && layout.kind === 'each' && afterAxis >= layout.shown ? layout.shown : 0;
   const banner = info !== undefined && afterAxis - gapRows >= BANNER_ROWS;
-  return { files: fileRows, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents, pulse, pulseAxis, pulseGaps: gapRows > 0, banner };
+  return { files: fileRows + returned, commits: commitRows, worktrees: wt, failing, processes, processNotes, agents, pulse, pulseAxis, pulseGaps: gapRows > 0, banner };
 }
 
 /** `12:03:44` in local time. */
